@@ -457,7 +457,7 @@ fn a_failed_constraint_index_storage_build_writes_no_catalog() {
     ] {
         let io = MemBlockIo::new();
         let policy = io.policy();
-        let mut db = open_database(Box::new(io.clone()));
+        let mut db = open_database(Box::new(io));
         db.execute("CREATE TABLE cb (a INT NOT NULL)").unwrap();
         for chunk in 0..40 {
             let values: Vec<String> = (0..50).map(|i| format!("({})", chunk * 50 + i)).collect();

@@ -2522,7 +2522,7 @@ fn check_recursive_shape(
         // successful fold that lands somewhere other than `nr` is the recursive-query
         // complaint. Folding raw here reported the latter with an "unknown overall" for
         // the former, where Postgres reports the former outright.
-        let overall = select_common_type(&[Some(nr.clone()), Some(rec.clone())], "UNION")?;
+        let overall = select_common_type(&[Some(nr.clone()), Some(rec)], "UNION")?;
         // The folded `unknown` entry is then **converted** to the seed's type, as
         // `transformSetOperationTree` converts it — and an enum's conversion is its
         // input function, the membership test the set-operation door runs too. Without

@@ -117,7 +117,7 @@ as `npm run <name> -- <flags>`.
 
 The gate set's prerequisites, read off the script bodies in `package.json`:
 `npm` and `node` throughout (the runner invokes every gate as `npm run <name>`) and `cargo`, with `check` also wanting the `clippy` and
-`rustfmt` rustup components and the `wasm32-unknown-unknown` target; **Rust 1.99.1**,
+`rustfmt` rustup components and the `wasm32-unknown-unknown` target; **Rust 1.100.1**,
 which `rust-toolchain.toml` pins together with those two components and that target — the
 wasm size gate is calibrated against that toolchain, so a different one moves `size:check`
 (`Cargo.toml`'s `rust-version`, 1.89, is the declared floor, not the toolchain the gates
