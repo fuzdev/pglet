@@ -200,11 +200,10 @@ mod tests {
     ) -> Result<QueryResult, String> {
         let params = params.to_vec();
         match db.execute_bound(sql, conn, move |_| {
-            Ok::<_, ()>(params.into_iter().map(Some).collect())
+            Ok::<_, !>(params.into_iter().map(Some).collect())
         }) {
             Ok(result) => Ok(result),
             Err(BoundExecError::Engine(e)) => Err(format!("ERR {} {e}", e.sqlstate())),
-            Err(BoundExecError::Bind(())) => Err("bind".to_owned()),
         }
     }
 
@@ -229,7 +228,7 @@ mod tests {
         let mut seen = Vec::new();
         db.execute_bound("SELECT a FROM t WHERE a = $1", conn, |oids| {
             seen = oids.to_vec();
-            Ok::<_, ()>(vec![None; oids.len()])
+            Ok::<_, !>(vec![None; oids.len()])
         })
         .unwrap_or_else(|e| panic!("{e:?}"));
         seen

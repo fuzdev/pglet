@@ -69,21 +69,17 @@ impl MemStorage {
     /// Row IDs in `table` whose indexed column(s) equal `values`, via a
     /// scan+filter (the source of truth the real index probe must match).
     pub fn scan_filter_ids(&self, table: &str, key_cols: &[usize], values: &[Value]) -> Vec<RowId> {
-        let mut ids: Vec<RowId> = self
-            .tables
-            .get(table)
-            .map(|rows| {
-                rows.iter()
-                    .filter(|(_, row)| {
-                        key_cols
-                            .iter()
-                            .zip(values)
-                            .all(|(&col, v)| row.get(col) == Some(v))
-                    })
-                    .map(|(id, _)| *id)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut ids: Vec<RowId> = self.tables.get(table).map_or_default(|rows| {
+            rows.iter()
+                .filter(|(_, row)| {
+                    key_cols
+                        .iter()
+                        .zip(values)
+                        .all(|(&col, v)| row.get(col) == Some(v))
+                })
+                .map(|(id, _)| *id)
+                .collect()
+        });
         ids.sort_unstable();
         ids
     }
@@ -348,29 +344,25 @@ impl Storage for MemStorage {
             .iter()
             .map(|o| o.as_deref())
             .collect();
-        let mut ids: Vec<RowId> = self
-            .tables
-            .get(&def.table)
-            .map(|rows| {
-                rows.iter()
-                    .filter(|(_, row)| {
-                        if let Some(pred) = predicate
-                            && !matches!(
-                                pglet_sql::executor::eval_expr(
-                                    pred, &col_names, col_types, &col_enums, row
-                                ),
-                                Ok(Value::Bool(true))
-                            )
-                        {
-                            return false;
-                        }
-                        row.get(col)
-                            .is_some_and(|v| pglet_sql::gin::gin_contains_keys(v, keys))
-                    })
-                    .map(|(id, _)| *id)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut ids: Vec<RowId> = self.tables.get(&def.table).map_or_default(|rows| {
+            rows.iter()
+                .filter(|(_, row)| {
+                    if let Some(pred) = predicate
+                        && !matches!(
+                            pglet_sql::executor::eval_expr(
+                                pred, &col_names, col_types, &col_enums, row
+                            ),
+                            Ok(Value::Bool(true))
+                        )
+                    {
+                        return false;
+                    }
+                    row.get(col)
+                        .is_some_and(|v| pglet_sql::gin::gin_contains_keys(v, keys))
+                })
+                .map(|(id, _)| *id)
+                .collect()
+        });
         ids.sort_unstable();
         Ok(ids)
     }

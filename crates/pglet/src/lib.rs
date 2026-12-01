@@ -4364,10 +4364,9 @@ mod tests {
     /// A statement's answer on `conn` through the bound entry point (no parameters), as
     /// its command tag or `ERR <SQLSTATE> <message>`.
     fn bound(db: &mut Database, sql: &str, conn: i32) -> String {
-        match db.execute_bound(sql, conn, |_| Ok::<_, ()>(Vec::new())) {
+        match db.execute_bound(sql, conn, |_| Ok::<_, !>(Vec::new())) {
             Ok(result) => result.command_tag,
             Err(BoundExecError::Engine(e)) => format!("ERR {} {e}", e.sqlstate()),
-            Err(BoundExecError::Bind(())) => "bind".to_owned(),
         }
     }
 

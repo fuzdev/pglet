@@ -158,7 +158,7 @@ pub fn run_logged(cmd: &mut Command, root: &Path, log: PathBuf, tee: bool) -> Ta
             for pump in pumps {
                 let _ = pump.join();
             }
-            let bytes = buf.lock().map(|b| b.clone()).unwrap_or_default();
+            let bytes = buf.lock().map_or_default(|b| b.clone());
             match status {
                 Ok(status) => (status.code(), signal_of(status), bytes),
                 Err(e) => (

@@ -252,12 +252,9 @@ fn a_value_bound_through_the_embed_door_is_judged_too() {
     db.execute("CREATE TABLE d (d DATE, ds DATE[])")
         .expect("create");
     let bind = |sql: &str, db: &mut Database, v: Value| {
-        db.execute_bound(sql, 0, move |_| Ok::<_, ()>(vec![Some(v)]))
+        db.execute_bound(sql, 0, move |_| Ok::<_, !>(vec![Some(v)]))
             .map(|r| r.rows.len())
-            .map_err(|e| match e {
-                pglet::BoundExecError::Engine(e) => (e.sqlstate(), e.to_string()),
-                pglet::BoundExecError::Bind(()) => panic!("the binder does not fail"),
-            })
+            .map_err(|pglet::BoundExecError::Engine(e)| (e.sqlstate(), e.to_string()))
     };
     for (sql, v) in [
         ("INSERT INTO d (d) VALUES ($1)", Value::Date(year_zero)),
@@ -305,7 +302,7 @@ fn a_bound_timestamp_at_another_offset_is_stored_and_rendered_at_utc() {
     let one = |db: &mut Database, sql: &str, v: Vec<Value>| {
         let mut r = db
             .execute_bound(sql, 0, move |_| {
-                Ok::<_, ()>(v.into_iter().map(Some).collect())
+                Ok::<_, !>(v.into_iter().map(Some).collect())
             })
             .unwrap_or_else(|_| panic!("`{sql}` answers"));
         r.rows

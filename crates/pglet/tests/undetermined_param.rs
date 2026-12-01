@@ -45,12 +45,11 @@ fn bound_state(db: &mut Database, sql: &str, value: Option<Value>) -> (Option<St
     let bound = Cell::new(false);
     let outcome = db.execute_bound(sql, 0, |_| {
         bound.set(true);
-        Ok::<_, ()>(vec![value])
+        Ok::<_, !>(vec![value])
     });
     let state = match outcome {
         Ok(_) => None,
         Err(BoundExecError::Engine(e)) => Some(e.sqlstate().to_string()),
-        Err(BoundExecError::Bind(())) => panic!("the callback never fails"),
     };
     (state, bound.get())
 }
@@ -171,7 +170,7 @@ fn an_insert_select_entry_is_bound_as_its_target_column() {
     let mut described = Vec::new();
     db.execute_bound("INSERT INTO b (id, by, n) SELECT 1, $1, $2", 0, |oids| {
         described = oids.to_vec();
-        Ok::<_, ()>(vec![Some(Value::Bytea(vec![1, 2])), Some(Value::Int4(7))])
+        Ok::<_, !>(vec![Some(Value::Bytea(vec![1, 2])), Some(Value::Int4(7))])
     })
     .unwrap_or_else(|_| panic!("the insert runs"));
     assert_eq!(described, vec![Some(TypeOid::Bytea), Some(TypeOid::Int4)]);
@@ -213,11 +212,7 @@ fn declared_and_values(
     number: Option<f64>,
 ) -> Result<(TypeOid, Vec<Value>), String> {
     let outcome = db.execute_bound(sql, 0, |inferred| {
-        Ok::<_, ()>(
-            number
-                .map(|n| vec![Some(js_number(n, inferred[0]))])
-                .unwrap_or_default(),
-        )
+        Ok::<_, !>(number.map_or_default(|n| vec![Some(js_number(n, inferred[0]))]))
     });
     match outcome {
         Ok(result) => Ok((
@@ -225,7 +220,6 @@ fn declared_and_values(
             result.rows.iter().map(|row| row[0].clone()).collect(),
         )),
         Err(BoundExecError::Engine(e)) => Err(e.sqlstate().to_string()),
-        Err(BoundExecError::Bind(())) => panic!("the callback never fails"),
     }
 }
 

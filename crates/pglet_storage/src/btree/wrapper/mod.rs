@@ -248,19 +248,13 @@ impl BtreeStorageWrapper {
             // an unpoisoned one writes only a changed catalog — a store built for one
             // connection, handed none, writes nothing either way; fall back to empty
             // rather than propagate the poison.
-            last_schema: Mutex::new(
-                self.last_schema
-                    .lock()
-                    .map(|g| Arc::clone(&g))
-                    .unwrap_or_default(),
-            ),
+            last_schema: Mutex::new(self.last_schema.lock().map_or_default(|g| Arc::clone(&g))),
             only_connection: self.only_connection,
             // the fork's writes are its own, so it watches a copy
             untoasted: Arc::new(Mutex::new(
                 self.untoasted
                     .lock()
-                    .map(|untoasted| untoasted.clone())
-                    .unwrap_or_default(),
+                    .map_or_default(|untoasted| untoasted.clone()),
             )),
         })
     }

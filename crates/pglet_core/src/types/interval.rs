@@ -388,7 +388,7 @@ fn unit_from_word(w: &str) -> Option<Unit> {
 /// float rounding mode, used for the *year* fraction (`AdjustFractYears`) and the
 /// `HH:MM:SS.fff` time-field sub-second (`ParseFractionalSecond`). The **unit**
 /// sub-µs fraction uses truncate-then-bump instead (`AdjustFractMicroseconds`).
-fn rint(x: f64) -> i64 {
+const fn rint(x: f64) -> i64 {
     x.round_ties_even() as i64
 }
 

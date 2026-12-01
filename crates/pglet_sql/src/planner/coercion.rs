@@ -5059,8 +5059,7 @@ pub fn build_desc_type_map(columns: &[crate::types::ColumnDesc]) -> HashMap<Stri
 pub fn column_type_map_for(schema: &Schema, table: &str) -> HashMap<String, ResolvedType> {
     schema
         .get_table(table)
-        .map(|t| build_column_type_map(&t.columns))
-        .unwrap_or_default()
+        .map_or_default(|t| build_column_type_map(&t.columns))
 }
 
 /// Refuse an assignment whose right-hand side cannot reach `target` by an implicit or

@@ -125,7 +125,7 @@ fn an_infinity_bound_through_the_embed_door_stores() {
     db.execute("CREATE TABLE b (d DATE, tz TIMESTAMPTZ)")
         .expect("create");
     db.execute_bound("INSERT INTO b VALUES ($1, $2)", 0, |_| {
-        Ok::<_, ()>(vec![
+        Ok::<_, !>(vec![
             Some(Value::Date(Infinite::Infinity)),
             Some(Value::Timestamp(Infinite::NegInfinity)),
         ])
@@ -198,7 +198,7 @@ fn a_sub_microsecond_timestamp_bound_through_the_embed_door_answers_alike_across
             (3, datetime!(2026-01-01 00:00:00.0000019 UTC)),
         ] {
             db.execute_bound("INSERT INTO s VALUES ($1, $2, $3)", 0, move |_| {
-                Ok::<_, ()>(vec![
+                Ok::<_, !>(vec![
                     Some(Value::Int4(id)),
                     Some(Value::timestamp(instant)),
                     Some(Value::timestamp(instant)),
@@ -208,7 +208,7 @@ fn a_sub_microsecond_timestamp_bound_through_the_embed_door_answers_alike_across
         }
         let bound_compare = db
             .execute_bound("SELECT $1 = timestamp '2026-01-01 00:00:00'", 0, |_| {
-                Ok::<_, ()>(vec![Some(Value::timestamp(datetime!(
+                Ok::<_, !>(vec![Some(Value::timestamp(datetime!(
                     2026-01-01 00:00:00.0000005 UTC
                 )))])
             })

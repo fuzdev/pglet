@@ -56,12 +56,9 @@ fn execute_state(db: &mut Database, sql: &str) -> Option<&'static str> {
 
 /// The SQLSTATE `sql` fails with through `Database::execute_bound` with no parameters.
 fn bound_sql_state(db: &mut Database, sql: &str) -> Option<&'static str> {
-    match db.execute_bound(sql, 1, |_: &[Option<TypeOid>]| {
-        Ok::<_, std::convert::Infallible>(Vec::new())
-    }) {
+    match db.execute_bound(sql, 1, |_: &[Option<TypeOid>]| Ok::<_, !>(Vec::new())) {
         Ok(_) => None,
         Err(BoundExecError::Engine(e)) => Some(e.sqlstate()),
-        Err(BoundExecError::Bind(e)) => match e {},
     }
 }
 
@@ -69,11 +66,10 @@ fn bound_sql_state(db: &mut Database, sql: &str) -> Option<&'static str> {
 fn bound_value_state(db: &mut Database, json: &str) -> Option<&'static str> {
     let text = json.to_string();
     match db.execute_bound("SELECT $1::jsonb", 1, move |_: &[Option<TypeOid>]| {
-        Ok::<_, std::convert::Infallible>(vec![Some(Value::Text(text))])
+        Ok::<_, !>(vec![Some(Value::Text(text))])
     }) {
         Ok(_) => None,
         Err(BoundExecError::Engine(e)) => Some(e.sqlstate()),
-        Err(BoundExecError::Bind(e)) => match e {},
     }
 }
 
@@ -253,9 +249,7 @@ fn a_jsonb_expression_that_wraps_a_stored_text_reaches_the_nul_one_that_parses_d
         // Cast: a bare `$1` here is one 18.6 cannot type (`42P18`), and so is refused.
         "INSERT INTO j VALUES (3, jsonb_build_object('k', $1::text))",
         1,
-        |_: &[Option<TypeOid>]| {
-            Ok::<_, std::convert::Infallible>(vec![Some(Value::Text("x\0y".into()))])
-        },
+        |_: &[Option<TypeOid>]| Ok::<_, !>(vec![Some(Value::Text("x\0y".into()))]),
     );
     assert!(built.is_ok(), "jsonb_build_object over a bound Value::Text");
 
@@ -263,9 +257,7 @@ fn a_jsonb_expression_that_wraps_a_stored_text_reaches_the_nul_one_that_parses_d
         "INSERT INTO j VALUES (4, $1)",
         1,
         |_: &[Option<TypeOid>]| {
-            Ok::<_, std::convert::Infallible>(vec![Some(Value::Jsonb(JsonbValue::String(
-                "x\0y".into(),
-            )))])
+            Ok::<_, !>(vec![Some(Value::Jsonb(JsonbValue::String("x\0y".into())))])
         },
     );
     assert!(direct.is_ok(), "a bound Value::Jsonb holding a NUL");

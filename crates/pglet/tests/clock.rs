@@ -191,7 +191,7 @@ fn a_bound_statement_reads_the_same_clocks() {
     let bound = |db: &mut Database| -> (OffsetDateTime, OffsetDateTime) {
         let result = db
             .execute_bound("SELECT now(), statement_timestamp(), $1::int", 0, |_| {
-                Ok::<_, ()>(vec![Some(Value::Int4(1))])
+                Ok::<_, !>(vec![Some(Value::Int4(1))])
             })
             .unwrap_or_else(|_| panic!("the bound statement runs"));
         (instant(&result.rows[0][0]), instant(&result.rows[0][1]))

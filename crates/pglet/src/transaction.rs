@@ -72,7 +72,7 @@ use crate::backend::{StorageAdapter, StorageBackend};
 #[cfg(feature = "memory_storage")]
 type StoreSnapshot = MemoryStorage;
 #[cfg(not(feature = "memory_storage"))]
-type StoreSnapshot = std::convert::Infallible;
+type StoreSnapshot = !;
 
 /// The whole-store snapshot `BEGIN` takes, on the backend that needs one — its data,
 /// never another connection's savepoint levels.

@@ -446,8 +446,7 @@ impl Storage for MemoryStorage {
         let existing: Vec<(RowId, Vec<Value>)> = self
             .tables
             .get(&def.table)
-            .map(|d| d.rows.iter().map(|(&id, row)| (id, row.clone())).collect())
-            .unwrap_or_default();
+            .map_or_default(|d| d.rows.iter().map(|(&id, row)| (id, row.clone())).collect());
         for (row_id, row) in existing {
             if !def.row_in_index(&row)? {
                 continue;

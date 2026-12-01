@@ -4511,8 +4511,7 @@ impl Plan {
                 restart_identity,
             } => schema
                 .truncation_targets(tables, *cascade, *restart_identity)
-                .map(|(_, restart_sequences)| restart_sequences)
-                .unwrap_or_default(),
+                .map_or_default(|(_, restart_sequences)| restart_sequences),
             // The sequences each named table owns, which the drop takes with it. A
             // `CASCADE` pulls no further relation into the set (it sheds a constraint or
             // a default outside it), so the named tables are the whole of it.

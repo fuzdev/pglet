@@ -3465,8 +3465,7 @@ pub fn execute_alter_table_add_column<S: Storage>(
     let user_default_sequences: Vec<String> = column
         .default
         .as_ref()
-        .map(default_sequence_refs)
-        .unwrap_or_default();
+        .map_or_default(default_sequence_refs);
 
     // The catalog `Column` for the added column, built up front so the DEFAULT
     // backfill resolves through the same `resolve_default` (typmod + coercion) path
@@ -3721,8 +3720,7 @@ pub fn execute_alter_table_add_column<S: Storage>(
     let drawn_sequences: Vec<String> = new_column
         .default
         .as_ref()
-        .map(default_sequence_refs)
-        .unwrap_or_default();
+        .map_or_default(default_sequence_refs);
     let mut working: BTreeMap<String, Sequence> = staged_sequences.clone();
     for seq in &drawn_sequences {
         if let Some(live) = schema.sequences.get(seq) {
@@ -4859,7 +4857,7 @@ pub fn execute_alter_table_set_default(
     // **Gate every name before registering any**, because a mid-loop refusal would
     // otherwise leave the earlier sequences of the same statement registered — the
     // durable-phantom shape the autocommit path cannot undo.
-    let default_sequences = default.map(default_sequence_refs).unwrap_or_default();
+    let default_sequences = default.map_or_default(default_sequence_refs);
     for seq in &default_sequences {
         ensure_sequence_relation(schema, seq)?;
     }

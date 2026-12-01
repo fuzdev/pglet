@@ -375,17 +375,14 @@ impl Dependents {
                     })
                     .filter(|r| !auto.contains(r))
                     .collect();
-                let auto_checks = schema
-                    .get_table(table)
-                    .map(|t| {
-                        t.checks
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, c)| check_references_column(c, column))
-                            .map(|(i, _)| i)
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let auto_checks = schema.get_table(table).map_or_default(|t| {
+                    t.checks
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, c)| check_references_column(c, column))
+                        .map(|(i, _)| i)
+                        .collect()
+                });
                 Self {
                     auto_foreign_keys,
                     auto_checks,

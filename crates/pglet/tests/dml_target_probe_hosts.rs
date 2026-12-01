@@ -68,7 +68,7 @@ fn an_interval_naming_no_key_answers_no_row_on_both_backends() {
         // Bound, through the embed's parameter door.
         let bound = db
             .execute_bound("DELETE FROM z WHERE k BETWEEN $1 AND $2", 0, |_| {
-                Ok::<_, ()>(vec![Some(Value::Int4(3)), Some(Value::Int4(1))])
+                Ok::<_, !>(vec![Some(Value::Int4(3)), Some(Value::Int4(1))])
             })
             .unwrap_or_else(|e| panic!("{backend}: {e:?}"));
         assert_eq!(bound.command_tag, "DELETE 0", "{backend}: bound");

@@ -706,8 +706,7 @@ fn declared_types_and_first_row(db: &mut TestDb, sql: &str) -> (Vec<TypeOid>, Ve
     let first = result
         .rows
         .first()
-        .map(|row| row.iter().map(value_to_text).collect())
-        .unwrap_or_default();
+        .map_or_default(|row| row.iter().map(value_to_text).collect());
     (simple, first)
 }
 

@@ -1293,8 +1293,7 @@ mod tests {
         let get = |key: &str| {
             env.iter()
                 .find(|(k, _)| k == key)
-                .map(|(_, v)| v.as_str())
-                .unwrap_or_default()
+                .map_or_default(|(_, v)| v.as_str())
                 .to_owned()
         };
         assert_eq!(get("PGLET_EXITPROOF_REPS"), "3");

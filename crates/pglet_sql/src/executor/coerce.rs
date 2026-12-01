@@ -397,9 +397,9 @@ pub fn coerce_value(val: Value, target: TypeOid) -> Result<Value> {
         // `String` and cannot hold one, so this takes the first *character* — identical
         // for every ASCII value, which is every value a catalog `"char"` column carries.
         // The multibyte case is recorded in `EDGES.md`.
-        (Value::Text(s), TypeOid::Char) => Ok(Value::Text(
-            s.chars().next().map(String::from).unwrap_or_default(),
-        )),
+        (Value::Text(s), TypeOid::Char) => {
+            Ok(Value::Text(s.chars().next().map_or_default(String::from)))
+        }
         #[expect(
             clippy::match_same_arms,
             reason = "grouped per family with the identity arms above"

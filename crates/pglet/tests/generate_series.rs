@@ -219,7 +219,7 @@ fn a_bound_parameter_takes_the_overload_type() {
         let result = db
             .execute_bound(sql, 0, |oids| {
                 seen.replace(oids.to_vec());
-                Ok::<_, ()>(vec![Some(value.clone())])
+                Ok::<_, !>(vec![Some(value.clone())])
             })
             .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
         assert_eq!(seen.into_inner(), vec![Some(oid)], "{sql}");
@@ -230,7 +230,7 @@ fn a_bound_parameter_takes_the_overload_type() {
     let bound = std::cell::Cell::new(false);
     match db.execute_bound("SELECT * FROM generate_series($1, $2)", 0, |_| {
         bound.set(true);
-        Ok::<_, ()>(vec![Some(Value::Int4(1)), Some(Value::Int4(2))])
+        Ok::<_, !>(vec![Some(Value::Int4(1)), Some(Value::Int4(2))])
     }) {
         Err(BoundExecError::Engine(e)) => assert_eq!(e.sqlstate(), "42725"),
         other => panic!("answered {other:?}"),

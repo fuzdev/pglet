@@ -1306,7 +1306,7 @@ fn a_bound_set_config_of_lock_timeout_types_is_local_boolean() {
     let result = db
         .execute_bound("SELECT set_config('lock_timeout', $1, $2)", 0, |types| {
             seen = types.to_vec();
-            Ok::<_, ()>(vec![
+            Ok::<_, !>(vec![
                 Some(pglet_sql::types::Value::Text("6s".into())),
                 Some(pglet_sql::types::Value::Bool(false)),
             ])

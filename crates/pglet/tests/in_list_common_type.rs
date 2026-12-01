@@ -56,7 +56,7 @@ fn reported(db: &mut Database, sql: &str) -> Vec<Option<TypeOid>> {
 fn bound_ids(db: &mut Database, sql: &str, values: Vec<Value>) -> Vec<i32> {
     let result = db
         .execute_bound(sql, 0, |_| {
-            Ok::<_, ()>(values.into_iter().map(Some).collect())
+            Ok::<_, !>(values.into_iter().map(Some).collect())
         })
         .unwrap_or_else(|_| panic!("`{sql}` answers"));
     ids(&result.rows)

@@ -2994,12 +2994,9 @@ fn a_refused_commit_past_a_save_of_its_ddl_is_not_answered_as_failed() {
                     let answer = match end {
                         "Database::commit" => db.commit(0),
                         "COMMIT, bound" => db
-                            .execute_bound("COMMIT", 0, |_| Ok::<_, ()>(Vec::new()))
+                            .execute_bound("COMMIT", 0, |_| Ok::<_, !>(Vec::new()))
                             .map(|_| ())
-                            .map_err(|e| match e {
-                                BoundExecError::Engine(e) => e,
-                                BoundExecError::Bind(()) => unreachable!("nothing to bind"),
-                            }),
+                            .map_err(|BoundExecError::Engine(e)| e),
                         _ => db.execute_as("COMMIT", 0).map(|_| ()),
                     };
                     policy.disarm();

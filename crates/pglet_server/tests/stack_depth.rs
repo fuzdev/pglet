@@ -157,8 +157,7 @@ impl Conn {
                     let code = body
                         .split(|b| *b == 0)
                         .find_map(|field| field.strip_prefix(b"C"))
-                        .map(|c| String::from_utf8_lossy(c).into_owned())
-                        .unwrap_or_default();
+                        .map_or_default(|c| String::from_utf8_lossy(c).into_owned());
                     reply = Reply::Error(code);
                 }
                 b'D' if reply == Reply::Value(None) => {

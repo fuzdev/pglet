@@ -520,7 +520,7 @@ fn bind_one(
     db: &mut Database,
     sql: &str,
     value: &str,
-) -> Result<pglet_sql::executor::QueryResult, pglet::BoundExecError<()>> {
+) -> Result<pglet_sql::executor::QueryResult, pglet::BoundExecError<!>> {
     db.execute_bound(sql, 1, |_| Ok(vec![Some(Value::Text(value.to_string()))]))
 }
 

@@ -120,7 +120,7 @@ The gate set's prerequisites, read off the script bodies in `package.json`:
 `rustfmt` rustup components and the `wasm32-unknown-unknown` target; **Rust 1.100.1**,
 which `rust-toolchain.toml` pins together with those two components and that target — the
 wasm size gate is calibrated against that toolchain, so a different one moves `size:check`
-(`Cargo.toml`'s `rust-version`, 1.89, is the declared floor, not the toolchain the gates
+(`Cargo.toml`'s `rust-version`, 1.100, is the declared floor, not the toolchain the gates
 run); a live Postgres for the gates that compare against it (`test:fixtures`,
 `test:fixtures:profile-lock`, `test:dump`, `test:pg-dump`, `test:copy`,
 `test:keywords`); `wasm-pack` for the two wasm gates, which downloads `wasm-opt` into

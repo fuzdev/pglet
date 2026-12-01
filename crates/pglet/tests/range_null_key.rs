@@ -165,7 +165,7 @@ fn a_range_read_answers_no_null_keyed_row_bound() {
                 ("SELECT v FROM r WHERE u < $1 ORDER BY v", None, vec![]),
             ] {
                 let result = db
-                    .execute_bound(sql, 0, |_| Ok::<_, ()>(vec![bound.map(Value::Int4)]))
+                    .execute_bound(sql, 0, |_| Ok::<_, !>(vec![bound.map(Value::Int4)]))
                     .unwrap_or_else(|e| panic!("{store}: {sql}: {e:?}"));
                 let got: Vec<&Value> = result.rows.iter().map(|row| &row[0]).collect();
                 let want: Vec<Value> = want.iter().map(|s| Value::Text((*s).into())).collect();
@@ -335,7 +335,7 @@ fn a_range_read_answers_no_null_keyed_row_for_each_key_type() {
                     db.execute("BEGIN").unwrap();
                 }
                 let result = db
-                    .execute_bound(&sql, 0, |_| Ok::<_, ()>(vec![Some(bound_value.clone())]))
+                    .execute_bound(&sql, 0, |_| Ok::<_, !>(vec![Some(bound_value.clone())]))
                     .unwrap_or_else(|e| panic!("{label}: {sql}: {e:?}"));
                 let got: Vec<String> = result
                     .rows

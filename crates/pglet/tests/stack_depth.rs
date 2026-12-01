@@ -831,13 +831,12 @@ fn a_bound_parameter_chain_takes_the_same_bounds() {
     on_declared_thread(SMALL_STACK, || {
         let chain = |n: usize| format!("SELECT $1{}", rep("+$1", n));
         let bind = |_: &[Option<pglet_sql::types::TypeOid>]| {
-            Ok::<_, String>(vec![Some(pglet_sql::types::Value::Int4(1))])
+            Ok::<_, !>(vec![Some(pglet_sql::types::Value::Int4(1))])
         };
         let mut db = Database::with_btree();
         let mut outcome = |sql: &str| match db.execute_bound(sql, 0, bind) {
             Ok(_) => None,
             Err(pglet::BoundExecError::Engine(e)) => Some(e.sqlstate()),
-            Err(pglet::BoundExecError::Bind(e)) => panic!("bind: {e}"),
         };
         let mut lo = 1;
         let mut hi = 1 << 16;
@@ -1036,13 +1035,10 @@ fn every_statement_is_refused(db: &mut Database) {
     assert_eq!(code(db.fork().map(drop)), Some("54001"));
     assert_eq!(
         db.execute_bound("INSERT INTO p VALUES ($1)", 0, |_| {
-            Ok::<_, ()>(vec![Some(pglet_sql::types::Value::Int4(4))])
+            Ok::<_, !>(vec![Some(pglet_sql::types::Value::Int4(4))])
         })
         .err()
-        .map(|e| match e {
-            pglet::BoundExecError::Engine(e) => e.sqlstate(),
-            pglet::BoundExecError::Bind(()) => "bind",
-        }),
+        .map(|pglet::BoundExecError::Engine(e)| e.sqlstate()),
         Some("54001")
     );
 }

@@ -98,7 +98,7 @@ fn first_column(rows: &[Vec<Value>]) -> Vec<String> {
 fn bound_texts(db: &mut Database, sql: &str, params: &[Value]) -> Vec<String> {
     let result = db
         .execute_bound(sql, 0, |_| {
-            Ok::<_, ()>(params.iter().cloned().map(Some).collect())
+            Ok::<_, !>(params.iter().cloned().map(Some).collect())
         })
         .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
     first_column(&result.rows)

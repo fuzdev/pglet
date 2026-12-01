@@ -44,7 +44,7 @@ impl Parser<'_> {
         let plan = sub.parse_plpgsql_block();
         let plan = sub.settle(plan)?;
         if !sub.ts.at_eof() {
-            sub.settle::<()>(Err(sub.ts.expected("end of DO block body")))?;
+            sub.settle::<!>(Err(sub.ts.expected("end of DO block body")))?;
         }
         // A sub-parser's **deferred** state does not flow out with its plan, and a
         // deferred refusal that nobody adopts is an accept. `parse()` fires

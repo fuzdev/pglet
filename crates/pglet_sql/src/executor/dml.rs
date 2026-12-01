@@ -260,19 +260,15 @@ fn scan_matching_rows<S: Storage>(
     // stringifies a `timestamptz` (`'v=' || ts`, `ts::text`) keeps its `+00` offset.
     let col_types: Vec<TypeOid> = schema
         .get_table(table)
-        .map(|t| t.columns.iter().map(|c| c.type_oid).collect())
-        .unwrap_or_default();
+        .map_or_default(|t| t.columns.iter().map(|c| c.type_oid).collect());
     // ...and their enum member orders, so a `WHERE m > 'sad'` over an enum column
     // matches the rows 18.6 matches (member position, not label bytes).
-    let col_enums: Vec<Option<&[String]>> = schema
-        .get_table(table)
-        .map(|t| {
-            t.columns
-                .iter()
-                .map(|c| super::helpers::enum_order_of(&schema.enums, c.enum_type.as_deref()))
-                .collect()
-        })
-        .unwrap_or_default();
+    let col_enums: Vec<Option<&[String]>> = schema.get_table(table).map_or_default(|t| {
+        t.columns
+            .iter()
+            .map(|c| super::helpers::enum_order_of(&schema.enums, c.enum_type.as_deref()))
+            .collect()
+    });
     #[cfg(feature = "index_acceleration")]
     let probed = match (target_probe, filter) {
         (Some(probe), Some(predicate)) => super::query::probe_dml_targets(

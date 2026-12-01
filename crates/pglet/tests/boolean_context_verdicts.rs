@@ -506,7 +506,7 @@ fn refused_construct(db: &mut Database, sql: &str) -> String {
 fn bound_refused_construct(db: &mut Database, sql: &str, inferred: Option<TypeOid>) -> String {
     let refused = db.execute_bound(sql, 1, |oids| {
         assert_eq!(oids, [inferred], "the inferred `$1` moved: {sql}");
-        Ok::<_, ()>(vec![Some(pglet_sql::types::Value::Int4(1))])
+        Ok::<_, !>(vec![Some(pglet_sql::types::Value::Int4(1))])
     });
     match refused {
         Err(pglet::BoundExecError::Engine(e)) => construct_in(&e.to_string()),
