@@ -118,7 +118,11 @@ describe('ensure_wasm_package', () => {
 		await to_checkout(dir, 1_000_000);
 		for (const [result, pkg, script] of [
 			[{ kind: 'exited', code: 1 }, WASM_DEFAULT, 'npm run wasm:build'],
-			[{ kind: 'signaled', signal: 'SIGKILL', signal_number: 9 }, WASM_OPFS, 'npm run wasm:build:opfs']
+			[
+				{ kind: 'signaled', signal: 'SIGKILL', signal_number: 9 },
+				WASM_OPFS,
+				'npm run wasm:build:opfs'
+			]
 		] as const) {
 			const { program } = to_fake_wasm_pack(result);
 			let error: unknown;
