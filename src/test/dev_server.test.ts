@@ -202,12 +202,12 @@ const to_fake_cargo = (launch_error: Error | null = null) => {
 				stdin: null,
 				kill: () => {
 					server.killed = true;
-					end({ kind: 'signaled', signal: 'SIGTERM' });
+					end({ kind: 'signaled', signal: 'SIGTERM', signal_number: 15 });
 					return true;
 				},
 				[Symbol.asyncDispose]: async () => {
 					server.killed = true;
-					end({ kind: 'signaled', signal: 'SIGTERM' });
+					end({ kind: 'signaled', signal: 'SIGTERM', signal_number: 15 });
 					await closed;
 				}
 			};

@@ -65,7 +65,7 @@ describe('start_pglet_server', () => {
 		await using dir = await fs.temp_dir('pglet_server_');
 		const server = await start_pglet_server(to_fake('ready', dir));
 		const result = await server.stop();
-		assert.deepEqual(result, { kind: 'signaled', signal: 'SIGTERM' });
+		assert.deepEqual(result, { kind: 'signaled', signal: 'SIGTERM', signal_number: 15 });
 		assert.deepEqual(await server.closed, result);
 		assert.strictEqual(await server.stop(), result);
 		assert.isFalse(await group_alive(server.pid, 0));
@@ -74,7 +74,7 @@ describe('start_pglet_server', () => {
 	test('a server that ignores SIGTERM is killed', async () => {
 		await using dir = await fs.temp_dir('pglet_server_');
 		const server = await start_pglet_server(to_fake('stubborn', dir));
-		assert.deepEqual(await server.stop(), { kind: 'signaled', signal: 'SIGKILL' });
+		assert.deepEqual(await server.stop(), { kind: 'signaled', signal: 'SIGKILL', signal_number: 9 });
 		assert.isFalse(await group_alive(server.pid));
 	});
 
