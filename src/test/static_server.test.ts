@@ -3,6 +3,7 @@
 import { connect, type Socket } from 'node:net';
 import { networkInterfaces } from 'node:os';
 
+import { to_error_message } from '@fuzdev/fuz_util/error.ts';
 import { fs } from '@fuzdev/gro/fs.ts';
 import { assert, describe, test } from 'vitest';
 
@@ -20,15 +21,21 @@ const to_mounts = async () => {
 	return { dir, mounts: [{ prefix: 'pkg', open: () => dir.dir('pkg').readonly() }] };
 };
 
-/** Whether a TCP connection to `host:port` is accepted. */
-const accepts = (host: string, port: number): Promise<boolean> =>
+/**
+ * Whether a TCP connection to `host:port` is accepted within `timeout_ms`. An address that
+ * drops the connection, like a VM bridge's link-local one, never answers, which is no accept.
+ */
+const accepts = (host: string, port: number, timeout_ms = 1000): Promise<boolean> =>
 	new Promise((resolve) => {
 		const client = connect({ host, port });
-		client.once('connect', () => {
+		const settle = (accepted: boolean) => {
+			clearTimeout(timer);
 			client.destroy();
-			resolve(true);
-		});
-		client.once('error', () => resolve(false));
+			resolve(accepted);
+		};
+		const timer = setTimeout(() => settle(false), timeout_ms);
+		client.once('connect', () => settle(true));
+		client.once('error', () => settle(false));
 	});
 
 describe('start_static_server', () => {
@@ -57,12 +64,20 @@ describe('start_static_server', () => {
 		assert.deepEqual(logged, ['GET /pkg/a.wasm 200', 'GET /pkg/%2e%2e/secret.txt 400']);
 	});
 
-	test('answers on no other address of this machine', async () => {
+	test('answers on no other address of this machine', async (context) => {
+		let interfaces: ReturnType<typeof networkInterfaces>;
+		try {
+			interfaces = networkInterfaces();
+		} catch (error) {
+			// a sandbox that refuses netlink sockets, like gro's box, can't list them
+			context.skip(`can't list this machine's addresses: ${to_error_message(error)}`);
+			return;
+		}
 		const { dir, mounts } = await to_mounts();
 		await using _dir = dir;
 		await using server = await start_static_server(mounts);
 		assert.isTrue(await accepts('127.0.0.1', server.port));
-		const others = Object.values(networkInterfaces())
+		const others = Object.values(interfaces)
 			.flat()
 			.filter((i) => i !== undefined && !i.internal)
 			.map((i) => i!.address);
