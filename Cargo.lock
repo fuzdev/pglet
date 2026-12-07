@@ -522,7 +522,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pglet"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "pglet_core",
  "pglet_sql",
@@ -533,7 +533,7 @@ dependencies = [
 
 [[package]]
 name = "pglet_bench"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "pglet",
  "pglet_sql",
@@ -545,7 +545,7 @@ dependencies = [
 
 [[package]]
 name = "pglet_core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "serde",
  "thiserror",
@@ -554,7 +554,7 @@ dependencies = [
 
 [[package]]
 name = "pglet_server"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "parking_lot",
  "pglet",
@@ -567,7 +567,7 @@ dependencies = [
 
 [[package]]
 name = "pglet_sql"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "getrandom 0.3.4",
  "js-sys",
@@ -582,7 +582,7 @@ dependencies = [
 
 [[package]]
 name = "pglet_storage"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "crc32fast",
  "lru",
@@ -595,7 +595,7 @@ dependencies = [
 
 [[package]]
 name = "pglet_testing"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "pglet",
  "pglet_sql",
@@ -607,7 +607,7 @@ dependencies = [
 
 [[package]]
 name = "pglet_tests"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "futures-util",
@@ -626,7 +626,7 @@ dependencies = [
 
 [[package]]
 name = "pglet_wasm"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "console_error_panic_hook",
  "js-sys",
@@ -641,7 +641,7 @@ dependencies = [
 
 [[package]]
 name = "pglet_wire"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "getrandom 0.3.4",
  "pglet_core",
@@ -1428,7 +1428,7 @@ checksum = "f17a85883d4e6d00e8a97c586de764dabcc06133f7f1d55dce5cdc070ad7fe59"
 
 [[package]]
 name = "xtask"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "pglet_core",
 ]
