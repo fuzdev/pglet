@@ -1,5 +1,7 @@
 # pglet
 
+<img src="static/logo.svg" alt="a pink database cylinder with a piglet's ears, snout, and springy tail" align="right" width="192" height="192">
+
 > vibecoded embeddable postgres for going places the elephant can't fit, and faster tests
 
 > ⚠️ **Pre-alpha and not ready for production.** Today pglet is for tests: it is
