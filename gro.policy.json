@@ -1,0 +1,8 @@
+{
+	"tasks": {
+		"src/tasks/edges_lint.task.ts": {},
+		"src/tasks/matrix_env.task.ts": {},
+		"src/tasks/patch_npm_package.task.ts": {},
+		"src/tasks/size.task.ts": {}
+	}
+}

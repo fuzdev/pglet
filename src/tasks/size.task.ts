@@ -31,9 +31,10 @@ export type Args = s.Infer<typeof Args>;
  * `run_size_command` this checkout, found from this module's own location, never the
  * working directory. Its reach: the checkout read-only (the wasm artifact), `benches/`
  * (the baseline, written only by an update), the release target directory read-only,
- * followed through a symlink as `fs.open_dir` follows one, `gzip` with gro's base
- * environment, and `git` with git's own variables (`GIT_LOCAL_PASS_ENV`) for an
- * update's stamp.
+ * followed through a symlink as `fs.open_dir` follows one (on Node; gro's binary
+ * refuses a target directory symlinked out of the project), `gzip` with gro's base
+ * environment, and, for an update's stamp only, `git` with git's own variables
+ * (`GIT_LOCAL_PASS_ENV`).
  */
 export const task: Task<Args> = {
 	summary: 'gate the raw wasm size against benches/size_baseline.json (npm run size:check)',
@@ -49,10 +50,12 @@ export const task: Task<Args> = {
 		await run_size_command(
 			{
 				checkout: checkout.readonly(),
-				benches: checkout.dir('benches'),
+				// opened by its own path, so a write grant on benches/ alone reaches it
+				benches: await fs.open_dir(`${checkout.path}/benches`),
 				release,
 				gzip: spawn.program('gzip'),
-				git: spawn.find('git', { pass_env: GIT_LOCAL_PASS_ENV }),
+				// only an update stamps, so a check neither finds nor needs git
+				git: task_args.update ? spawn.find('git', { pass_env: GIT_LOCAL_PASS_ENV }) : null,
 				now: () => new Date(),
 				print: (text) => console.log(text),
 				print_error: (text) => console.error(text)

@@ -17,7 +17,8 @@ export type Args = s.Infer<typeof Args>;
  * `npm run matrix:env`, the composition root: it hands `run_matrix_env_command`
  * this checkout's path, found from this module's own location, never the
  * working directory, and read-only openers for the two dirs whose artifacts it
- * checks, each followed through symlinks as `fs.open_dir` follows them. It
+ * checks, each followed through symlinks as `fs.open_dir` follows them (on Node;
+ * gro's binary refuses a target directory symlinked out of the project). It
  * reads nothing else.
  */
 export const task: Task<Args> = {

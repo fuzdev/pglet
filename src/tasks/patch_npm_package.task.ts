@@ -14,7 +14,7 @@ export type Args = s.Infer<typeof Args>;
  * The last step of `npm run build:npm`, the composition root: it hands
  * `patch_npm_package` this checkout's handles. Its reach, beneath the checkout
  * found from this module's own location: `crates/pglet_wasm/pkg-npm/`, written
- * in place, and read-only the root's `LICENSE` and `crates/pglet_wasm/npm/`.
+ * in place and followed through a symlink as `fs.open_dir` follows one, and read-only the root's `LICENSE` and `crates/pglet_wasm/npm/`.
  * It patches `pkg-npm` and no other dir, since patching the plain `wasm:build`
  * output (`pkg`) would rewrite the build `size:check` and `test:wasm` read.
  */
@@ -24,7 +24,8 @@ export const task: Task<Args> = {
 	run: async () => {
 		const checkout = await fs.open_dir(to_task_checkout_path(import.meta.url));
 		await patch_npm_package({
-			pkg: checkout.dir(NPM_PACKAGE_DIR),
+			// opened by its own path, so a write grant on the package directory alone reaches it
+			pkg: await fs.open_dir(`${checkout.path}/${NPM_PACKAGE_DIR}`),
 			npm_src: checkout.readonly().dir(NPM_PACKAGE_SOURCE_DIR),
 			root: checkout.readonly()
 		});

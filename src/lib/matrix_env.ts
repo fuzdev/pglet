@@ -39,7 +39,8 @@ export interface MatrixEnvCommandDeps {
 	checkout_path: string;
 	/**
 	 * Opens `MATRIX_RELEASE_DIR` beneath the checkout, read-only, following
-	 * symlinks, since a cargo target dir is often one.
+	 * symlinks, since a cargo target dir is often one (on Node; gro's binary
+	 * refuses one symlinked out of the project).
 	 */
 	open_release_dir: () => Promise<FsReadDir>;
 	/** Opens `MATRIX_NPM_PACKAGE_DIR` beneath the checkout, read-only. */
