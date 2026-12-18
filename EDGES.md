@@ -303,6 +303,8 @@ inside a table.
 | 289 | a foreign key's referential action written twice — `REFERENCES p ON DELETE CASCADE ON DELETE SET NULL`, the `ON UPDATE` pair — at a column, a table constraint, `ADD CONSTRAINT` or `ADD COLUMN` | accepted, the later action kept | `42601 syntax error at or near "DELETE"` | **silent** — a statement 18.6 refuses builds a constraint | — none; pglet accepts where 18.6 errors | the later action kept |
 | 290 | a declared constraint named as the engine names a column's `NOT NULL` — `CREATE TABLE s (a INT NOT NULL, CONSTRAINT s_a_not_null CHECK (a > 0))`, or one added by `ALTER TABLE` over an existing `NOT NULL` column | accepted; two `pg_constraint` rows share the name, and `DROP CONSTRAINT` of it is `0A000` | the `CHECK` at `CREATE TABLE` is accepted, the `NOT NULL` named `s_a_not_null1`; a `UNIQUE` or foreign key of that name, and the `ALTER TABLE`, are `42710` | **silent** — an accept where 18.6 refuses, and the `CHECK` table's dump loses the `CHECK` on 18.6, psql exiting `0` | — a faithful fixture is red | holds no record for a `NOT NULL` |
 | 333 | the `pg_constraint` name of a column's `NOT NULL` after `ALTER TABLE … RENAME TO` or `RENAME COLUMN` | `<new table>_<new column>_not_null` — rendered from the names, never stored | the name it was created under | **silent** in `pg_constraint`; **loud** at `VALIDATE CONSTRAINT`, which reads the name: the old name `42704` here, the new one accepted where 18.7 answers `42704` | — a faithful fixture is red | rendered from the current names |
+| 338 | `ALTER TABLE … RENAME CONSTRAINT` of a column's `NOT NULL` | `0A000` | renames it | loud — an over-refusal | `ddl/alter_table_rename_constraint_not_null_loud.sql` (any error passes) | A `NOT NULL` constraint cannot be renamed |
+| 339 | the `54000` an entry too large for an index raises, after `ALTER INDEX … RENAME TO`, `ALTER TABLE … RENAME CONSTRAINT` or `ALTER TABLE … RENAME TO` over the index, until a reopen | names the index's old name | names the new one | **silent** — the message alone; the code and the refusal are right | — a faithful fixture is red | names a renamed index by its old name |
 
 **Index & build profile**
 
@@ -6485,8 +6487,8 @@ inside a table.
     statements are planned before any of them runs, and `ALTER TABLE IF EXISTS` over a
     table the body itself creates adds the column. An operation pglet does not perform is
     a plan too, `Plan::AlterTableUnperformed`: a tolerated clause (`OWNER TO`, `SET
-    STATISTICS`, …) reports `ALTER TABLE`, and a refused one (`RENAME CONSTRAINT`,
-    `ALTER COLUMN … TYPE`, `DROP IDENTITY`, …) answers its `0A000` only over a relation
+    STATISTICS`, …) reports `ALTER TABLE`, and a refused one (`ALTER COLUMN … TYPE`,
+    `DROP IDENTITY`, …) answers its `0A000` only over a relation
     that exists — so
     under `IF EXISTS` it is the skip, and without it a missing relation is `42P01`, as on
     18.6, where the parser used to answer `0A000` (and `42601` for `DROP CONSTRAINT`,
@@ -6580,8 +6582,9 @@ inside a table.
   **loud** rather than silent, so it is a different divergence — the statement's
   *outcome* differs, not just its diagnostic: `ALTER TABLE … DROP CONSTRAINT IF EXISTS`
   naming a `PRIMARY KEY`, `UNIQUE` or `NOT NULL` constraint is `0A000` (the drop is
-  refused, the sub-bullet above), and `ALTER INDEX IF EXISTS …` and `ALTER VIEW IF
-  EXISTS …` are `42601` (the parser has neither statement), while
+  refused, the sub-bullet above), `ALTER INDEX IF EXISTS` with an operation other than
+  `RENAME TO` is `0A000` over an index that exists, and `ALTER VIEW IF EXISTS …` is
+  `42601` (the parser has no such statement), while
   `DROP VIEW IF EXISTS` and the `MATERIALIZED VIEW` /
   `FUNCTION` / `TRIGGER` spellings are `0A000` — every one of them a
   `NOTICE` + skip on Postgres (the object-dispatch arm behind them is row 99). `DROP EXTENSION IF EXISTS` used to be in that list
@@ -7879,6 +7882,26 @@ inside a table.
   here whatever its name, and the dump writes `NOT NULL` inline, so a restore names it
   afresh on both engines. Closing it means storing the name, a store-format change. No
   fixture: a faithful one is red.
+
+- **338 · A `NOT NULL` constraint cannot be renamed.** `ALTER TABLE … RENAME CONSTRAINT`
+  over a column's `NOT NULL` is `0A000` here, and 18.7 renames it. pglet holds no record
+  for a `NOT NULL` (row 333): its name is rendered from the table's and the column's, so
+  there is no stored name to change, and refusing beats answering success while
+  `pg_constraint` keeps the old name. The other four kinds rename (`docs/compatibility.md`
+  § `ALTER TABLE … RENAME CONSTRAINT`). Loud. Closing it means storing the name, row 333's
+  store-format change. `ddl/alter_table_rename_constraint_not_null_loud.sql` holds the
+  refusal; any error passes there.
+
+- **339 · The store names a renamed index by its old name.** An index's rename is a
+  catalog write: the store keys the index by its OID, which the rename keeps, so it is
+  neither rebuilt nor re-registered. The store's own copy of the name is what its one
+  self-written message reads, the `54000` for an entry too large for the index (`index row
+  size … for index "<name>"`), so between the rename and the next reopen that message
+  names the old index name where 18.7 names the new one. The `23505` a unique index raises
+  reads the catalog and names the new one. Silent, the message alone, and only for an
+  entry past the index's size limit. Closing it means re-registering the index's
+  definition in the store at the rename and taking that back with a block's rollback.
+  No fixture: a faithful one is red.
 
 - **251 · The regex operators answer an anchored literal prefix.** `~` and `!~` resolve
   over the string types as 18.6's do (`text`, `varchar`, `name` on the left, a `text` on the

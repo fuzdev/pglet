@@ -103,6 +103,12 @@ pub enum CatalogError {
     #[error("constraint \"{constraint}\" of relation \"{table}\" does not exist")]
     ConstraintNotFound { constraint: String, table: String },
 
+    /// `ALTER TABLE … RENAME CONSTRAINT` naming no constraint of the relation — 18.6's
+    /// `get_relation_constraint_oid` wording, which says `for table` where
+    /// [`Self::ConstraintNotFound`]'s `ATExecDropConstraint` says `of relation`.
+    #[error("constraint \"{constraint}\" for table \"{table}\" does not exist")]
+    RelationConstraintNotFound { constraint: String, table: String },
+
     /// A second `PRIMARY KEY` on one table. Postgres allows exactly one, and says so
     /// with its own SQLSTATE (`42P16`, `invalid_table_definition`) rather than a name
     /// collision — the two primary keys may be perfectly well named.
@@ -142,6 +148,7 @@ impl CatalogError {
             Self::SequenceAlreadyExists { .. } => "42P07", // duplicate_table
             Self::ConstraintAlreadyExists { .. } => "42710", // duplicate_object
             Self::ConstraintNotFound { .. } => "42704", // undefined_object
+            Self::RelationConstraintNotFound { .. } => "42704", // undefined_object
             Self::MultiplePrimaryKeys { .. } => "42P16", // invalid_table_definition
             Self::ColumnInPrimaryKey { .. } => "42P16", // invalid_table_definition
         }

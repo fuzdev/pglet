@@ -10,8 +10,8 @@ use crate::catalog::{
     Uniqueness, is_system_column_name, make_object_name,
 };
 use crate::planner::{
-    AddConstraint, BoolContext, CheckConstraintDef, DropConstraintAction, Expr, ForeignKeyDef,
-    PlannerScope, SequenceOwnerSpec, SequenceRestart, UniqueConstraint,
+    AddConstraint, AlterRelationForm, BoolContext, CheckConstraintDef, DropConstraintAction, Expr,
+    ForeignKeyDef, PlannerScope, SequenceOwnerSpec, SequenceRestart, UniqueConstraint,
     branch_unification_legality, check_boolean_operand, check_expr_node_operand_types,
 };
 use crate::types::Value;
@@ -5058,11 +5058,13 @@ pub fn execute_alter_table_validate_constraint<S: Storage>(
     }
 }
 
-/// Execute `ALTER TABLE … RENAME TO new_name`.
+/// Execute `ALTER TABLE … RENAME TO new_name` or `ALTER INDEX … RENAME TO new_name`.
 ///
-/// 18.6's `RenameRelation` order: the relation (`42P01`, or the wrong kind's error for an
-/// index or a sequence — 18.6 renames those too, through `ALTER TABLE`), then the new
-/// name against the relation namespace (`42P07`, the table's own name included) and the
+/// 18.6's `RenameRelation` takes either statement over either kind, so the relation
+/// decides the work and `form` only the tag. An index is [`rename_index`]'s. For a
+/// table, the order is the relation (`42P01`, or the wrong kind's error for a sequence —
+/// 18.6 renames that too, through `ALTER TABLE`, and pglet does not), then the new name
+/// against the relation namespace (`42P07`, the table's own name included) and the
 /// table's row type against the type namespace (`42710`).
 ///
 /// The store's table moves first, the one step that can fail after the checks; then every
@@ -5082,7 +5084,12 @@ pub fn execute_alter_table_rename<S: Storage>(
     storage: &mut S,
     table_name: &str,
     new_name: &str,
+    form: AlterRelationForm,
 ) -> Result<QueryResult> {
+    if schema.get_index(table_name).is_some() {
+        rename_index(schema, table_name, new_name)?;
+        return Ok(QueryResult::ddl(form.command_tag()));
+    }
     get_table_or_err(schema, table_name)?;
     if schema.relation_name_taken(new_name) {
         return Err(crate::CatalogError::TableAlreadyExists {
@@ -5134,7 +5141,7 @@ pub fn execute_alter_table_rename<S: Storage>(
             new_name.clone_into(&mut owner.table);
         }
     }
-    Ok(QueryResult::ddl("ALTER TABLE"))
+    Ok(QueryResult::ddl(form.command_tag()))
 }
 
 /// Execute `ALTER TABLE … RENAME [COLUMN] column TO new_name`.
@@ -5225,6 +5232,151 @@ pub fn execute_alter_table_rename_column(
             && owner.column == column
         {
             new_name.clone_into(&mut owner.column);
+        }
+    }
+    Ok(QueryResult::ddl("ALTER TABLE"))
+}
+
+/// Give the index `index_name` the name `new_name`, and its `PRIMARY KEY` / `UNIQUE`
+/// constraint with it — 18.6's `RenameRelationInternal` over an index.
+///
+/// Its order: the new name against the relation namespace (`42P07`, the index's own
+/// name included), then, for an index a constraint owns, `RenameConstraintById`'s check
+/// of the new name against the table's constraints (`42710`), every kind counted, a
+/// `NOT NULL`'s rendered name too. Nothing after the checks can fail.
+///
+/// Catalog only: the index keeps its OID, so the store's index, keyed by it, stays. The
+/// store keeps the name it was registered under for the one message it writes itself,
+/// an entry too large for the index (`54000`), until a reopen registers it from the
+/// catalog again (`EDGES.md` row 339). A block's rollback restores the catalog.
+///
+/// # Errors
+///
+/// As above.
+fn rename_index(schema: &mut Schema, index_name: &str, new_name: &str) -> Result<()> {
+    if schema.relation_name_taken(new_name) {
+        return Err(crate::CatalogError::IndexAlreadyExists {
+            index: new_name.to_string(),
+        }
+        .into());
+    }
+    let Some(index) = schema.get_index(index_name) else {
+        return Err(crate::CatalogError::IndexNotFound {
+            index: index_name.to_string(),
+        }
+        .into());
+    };
+    if index.constraint_kind().is_some()
+        && table_constraint_name_taken(schema, &index.table_name, new_name)
+    {
+        return Err(crate::CatalogError::ConstraintAlreadyExists {
+            constraint: new_name.to_string(),
+            table: index.table_name.clone(),
+        }
+        .into());
+    }
+    if let Some(mut index) = schema.indexes.remove(index_name) {
+        new_name.clone_into(&mut index.name);
+        schema.indexes.insert(new_name.to_string(), index);
+    }
+    Ok(())
+}
+
+/// Whether a constraint of `table`, of any kind 18.6 keeps in `pg_constraint`, is named
+/// `name`: `ConstraintNameIsUsed`'s question. Unlike
+/// [`Schema::constraint_name_taken`] it counts a `NOT NULL`, which 18.6 stores under the
+/// name pglet renders for it.
+fn table_constraint_name_taken(schema: &Schema, table: &str, name: &str) -> bool {
+    crate::catalog::constraint_entries(schema)
+        .iter()
+        .any(|e| e.table.name == table && e.name() == name)
+}
+
+/// What `ALTER TABLE … RENAME CONSTRAINT` found under the old name, owned, so the
+/// catalog can be written after the lookup.
+enum RenamedConstraint {
+    NotNull,
+    Check,
+    ForeignKey,
+    Index(String),
+}
+
+/// Execute `ALTER TABLE … RENAME CONSTRAINT constraint TO new_name`.
+///
+/// 18.6's `rename_constraint_internal` order: the relation (`42P01`; an index is opened
+/// and holds no constraint, so `42704`), the constraint by name among the table's
+/// (`42704`, `get_relation_constraint_oid`'s wording), then the rename. A `PRIMARY KEY`
+/// or `UNIQUE` renames its index, which renames it ([`rename_index`]: `42P07`, then
+/// `42710`); a `CHECK` or a `FOREIGN KEY` checks the new name against the table's
+/// constraints (`42710`) and takes it. A `NOT NULL` is refused (`0A000`): pglet renders
+/// its name from the table's and the column's and stores none to change (`EDGES.md`
+/// row 338). Nothing names a `CHECK` or a `FOREIGN KEY` but its own entry, so nothing
+/// else follows it. A block's rollback restores the catalog.
+///
+/// # Errors
+///
+/// As above.
+pub fn execute_alter_table_rename_constraint(
+    schema: &mut Schema,
+    table_name: &str,
+    constraint: &str,
+    new_name: &str,
+) -> Result<QueryResult> {
+    let not_found = || -> Error {
+        crate::CatalogError::RelationConstraintNotFound {
+            constraint: constraint.to_string(),
+            table: table_name.to_string(),
+        }
+        .into()
+    };
+    if schema.get_index(table_name).is_some() {
+        return Err(not_found());
+    }
+    get_table_or_err(schema, table_name)?;
+    let found = crate::catalog::constraint_entries(schema)
+        .iter()
+        .find(|e| e.table.name == table_name && e.name() == constraint)
+        .map(|e| match e.kind {
+            ConstraintEntryKind::NotNull(_) => RenamedConstraint::NotNull,
+            ConstraintEntryKind::Check(_) => RenamedConstraint::Check,
+            ConstraintEntryKind::ForeignKey(_) => RenamedConstraint::ForeignKey,
+            ConstraintEntryKind::Index(index, _) => RenamedConstraint::Index(index.name.clone()),
+        });
+    match found {
+        None => return Err(not_found()),
+        Some(RenamedConstraint::NotNull) => {
+            return Err(Error::NotImplemented(
+                "ALTER TABLE … RENAME CONSTRAINT of a NOT NULL constraint is not supported"
+                    .to_string(),
+            ));
+        }
+        Some(RenamedConstraint::Index(index_name)) => rename_index(schema, &index_name, new_name)?,
+        Some(kind @ (RenamedConstraint::Check | RenamedConstraint::ForeignKey)) => {
+            if table_constraint_name_taken(schema, table_name, new_name) {
+                return Err(crate::CatalogError::ConstraintAlreadyExists {
+                    constraint: new_name.to_string(),
+                    table: table_name.to_string(),
+                }
+                .into());
+            }
+            if let Some(table) = schema.get_table_mut(table_name) {
+                let name = if matches!(kind, RenamedConstraint::Check) {
+                    table
+                        .checks
+                        .iter_mut()
+                        .find(|c| c.name == constraint)
+                        .map(|c| &mut c.name)
+                } else {
+                    table
+                        .foreign_keys
+                        .iter_mut()
+                        .find(|fk| fk.name == constraint)
+                        .map(|fk| &mut fk.name)
+                };
+                if let Some(name) = name {
+                    new_name.clone_into(name);
+                }
+            }
         }
     }
     Ok(QueryResult::ddl("ALTER TABLE"))

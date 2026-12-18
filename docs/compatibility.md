@@ -93,7 +93,9 @@ seem to disagree, the record wins.
 | [`ALTER TABLE … ADD CONSTRAINT`](#alter-table--add-constraint) | ⚠️ | `CHECK`, `PRIMARY KEY`, `UNIQUE` and `FOREIGN KEY`, each validated against the existing rows, then enforced. |
 | [`CHECK … NOT VALID` / `VALIDATE CONSTRAINT`](#check--not-valid--validate-constraint) | ✅ | An unvalidated `CHECK`, holding every later write, reported `convalidated = false` and dumped `NOT VALID`, until `VALIDATE CONSTRAINT` checks the rows; a foreign key's `NOT VALID` is `0A000`. |
 | [`ALTER TABLE … DROP CONSTRAINT`](#alter-table--drop-constraint) | ⚠️ | A `FOREIGN KEY` or `CHECK`, by name, `IF EXISTS` and comma lists included; a `PRIMARY KEY`, `UNIQUE` or `NOT NULL` is `0A000`. |
-| [`ALTER TABLE … RENAME TO`](#alter-table--rename-to) | ⚠️ | Renames a table: its rows, indexes, constraints, foreign keys and owned sequences follow it, and their own names stay. `RENAME CONSTRAINT` is `0A000`, and `ALTER TABLE` over an index or a sequence is `42809` where PostgreSQL renames it; a `NOT NULL`'s constraint name follows the new table name (`EDGES.md` row 333). |
+| [`ALTER TABLE … RENAME TO`](#alter-table--rename-to) | ⚠️ | Renames a table: its rows, indexes, constraints, foreign keys and owned sequences follow it, and their own names stay. Over an index it renames the index, as `ALTER INDEX` does; over a sequence it is `42809` where PostgreSQL renames it; a `NOT NULL`'s constraint name follows the new table name (`EDGES.md` row 333). |
+| [`ALTER INDEX … RENAME TO`](#alter-index--rename-to) | ⚠️ | Renames an index, and a `PRIMARY KEY`'s or `UNIQUE`'s constraint with it; over a table it renames the table. Every other `ALTER INDEX` operation is `0A000`. |
+| [`ALTER TABLE … RENAME CONSTRAINT`](#alter-table--rename-constraint) | ⚠️ | Renames a `CHECK`, `FOREIGN KEY`, `PRIMARY KEY` or `UNIQUE`, the last two with their index; a `NOT NULL` is `0A000` (`EDGES.md` row 338). |
 | [`ALTER TABLE … RENAME COLUMN`](#alter-table--rename-column) | ⚠️ | Renames a column: its `CHECK`s, index keys and predicates, and foreign keys follow it; a prepared `SELECT *` over it answers under the new name where PostgreSQL refuses (`EDGES.md` row 62), and its `NOT NULL`'s constraint name follows it too (row 333). |
 | [`ALTER TABLE … ALTER COLUMN … DROP NOT NULL`](#alter-table--alter-column--drop-not-null) | ✅ | Makes the column nullable and drops its `NOT NULL` constraint; a primary-key column is `42P16`, an identity column `42601`. |
 | [`CREATE SEQUENCE` / `ALTER SEQUENCE` / `GRANT` / `REVOKE` / `COMMENT ON` / `ALTER TABLE … OWNER TO`](#create-sequence--alter-sequence--grant--revoke--comment-on--alter-table--owner-to) | ⚠️ | Enough to get through a `pg_dump` preamble: a named sequence honors `START WITH`, `RESTART` and `OWNED BY`; `GRANT`, `REVOKE`, `COMMENT ON` and `OWNER TO` succeed as no-ops. |
@@ -3742,8 +3744,41 @@ notice), a name the relation namespace holds (a table, an index, a sequence, the
 own) is `42P07`, and an enum's name is `42710`, since the table's row type is renamed with
 it. A schema-qualified new name is `42601`. `ALTER TABLE` over an index or a sequence, which
 PostgreSQL renames, is refused with the wrong kind's error, `42809`
-(`ddl/alter_table_rename_index_loud.sql`, `…_sequence_loud.sql`). Fixtures:
+(`ddl/alter_table_rename_sequence_loud.sql`). Over an index it renames the index, as
+[`ALTER INDEX … RENAME TO`](#alter-index--rename-to) does
+(`ddl/alter_table_rename_index_through_alter_table.sql`). Fixtures:
 `ddl/alter_table_rename_to_*.sql`.
+
+### `ALTER INDEX … RENAME TO`
+
+`ALTER INDEX [IF EXISTS] i RENAME TO j`. PostgreSQL's `RenameRelation` serves it and
+`ALTER TABLE … RENAME TO` alike and renames whatever relation the name holds, so over a
+table it renames the table; only the command tag differs. An index's rename is a catalog
+write: the store keys the index by its OID, which stays. A `PRIMARY KEY`'s or `UNIQUE`'s
+index takes its constraint's name with it, and the constraint is still enforced under the
+new name. Until a reopen, an entry too large for the renamed index is refused under its
+old name (`EDGES.md` row 339).
+
+PostgreSQL's refusals, in its order: a missing relation is `42P01` (`IF EXISTS` skips
+with a notice), a name the relation namespace holds (the index's own included) is
+`42P07`, and, for a constraint's index, a name another constraint of the table holds is
+`42710`, a `NOT NULL`'s included. Every other `ALTER INDEX` operation (`SET`, `RESET`,
+`ATTACH PARTITION`, `ALTER COLUMN … SET STATISTICS`, …) is `0A000` over a relation that
+exists (`ddl/alter_index_set_loud.sql`). Fixtures: `ddl/alter_index_*.sql`.
+
+### `ALTER TABLE … RENAME CONSTRAINT`
+
+`ALTER TABLE [IF EXISTS] [ONLY] t RENAME CONSTRAINT c TO d`. A `CHECK` or a `FOREIGN KEY`
+takes the new name, and its violations report it. A `PRIMARY KEY` or `UNIQUE` renames its
+index, which renames it, as in PostgreSQL. A `NOT NULL` is `0A000`: pglet renders its name
+from the table's and the column's and stores none to change (`EDGES.md` row 338).
+
+PostgreSQL's refusals, in its order: a missing table is `42P01` (`IF EXISTS` skips with a
+notice), a sequence `42809`, a name no constraint of the table holds is `42704` (a plain unique index's name
+and another table's constraint's included), and then, for a `PRIMARY KEY` or `UNIQUE`, a
+name the relation namespace holds is `42P07`; for every kind, a name another constraint
+of the table holds (its own and a `NOT NULL`'s included) is `42710`. Fixtures:
+`ddl/alter_table_rename_constraint_*.sql`.
 
 ### `ALTER TABLE … RENAME COLUMN`
 
@@ -3761,7 +3796,7 @@ PostgreSQL's refusals, in its order: a missing table is `42P01`, a missing colum
 a system column `0A000`, and a new name the table already has (its own included) or a
 system column's name `42701`. A prepared `SELECT *` over the table answers under the new
 name where PostgreSQL answers `0A000 cached plan must not change result type` (row 62).
-`RENAME CONSTRAINT` is `0A000`. Fixtures: `ddl/alter_table_rename_column_*.sql`.
+Fixtures: `ddl/alter_table_rename_column_*.sql`.
 
 ### `CREATE SEQUENCE` / `ALTER SEQUENCE` / `GRANT` / `REVOKE` / `COMMENT ON` / `ALTER TABLE … OWNER TO`
 

@@ -1,0 +1,11 @@
+{
+  "rows": [
+    {
+      "indexname": "ri_rb_a_key"
+    },
+    {
+      "indexname": "ri_rb_lower"
+    }
+  ],
+  "rowCount": 2
+}

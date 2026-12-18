@@ -212,10 +212,11 @@ fn add_column_unique_collides_on_constant_default() {
     assert_eq!(scalar_i64(&mut db1, "SELECT count(*) FROM t1"), 1);
 }
 
-/// `ALTER TABLE … RENAME CONSTRAINT` fails loud (`0A000`) instead of the old silent
-/// no-op that reported success while renaming nothing.
+/// `ALTER TABLE … RENAME CONSTRAINT` naming no constraint is `42704`, with `ONLY` too,
+/// and leaves the table as it was; the inert `pg_dump`-preamble clauses still succeed
+/// as no-ops.
 #[test]
-fn alter_table_rename_constraint_is_loud() {
+fn alter_table_rename_constraint_of_no_constraint_is_loud() {
     let mut db = Database::with_btree();
     db.execute("CREATE TABLE t (a INT, b INT)").unwrap();
 
@@ -224,7 +225,7 @@ fn alter_table_rename_constraint_is_loud() {
         "ALTER TABLE ONLY t RENAME CONSTRAINT x TO y",
     ] {
         let err = db.execute(sql).unwrap_err();
-        assert_eq!(err.sqlstate(), "0A000", "{sql}: {err}");
+        assert_eq!(err.sqlstate(), "42704", "{sql}: {err}");
     }
 
     // The table was never renamed — it is still reachable under its original name.

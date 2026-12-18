@@ -1438,17 +1438,24 @@ pub enum Plan {
         table_if_exists: bool,
     },
 
-    /// `ALTER TABLE … RENAME TO new_name` — give a table a new name. Its rows, indexes,
-    /// constraints and sequences keep their own names, as on 18.6; every catalog fact
-    /// that names the table follows it — its indexes' table, the foreign keys that
-    /// reference it, its sequences' `OWNED BY`, and the qualifier of a stored expression
-    /// that names it — and so does the store's table ([`crate::executor`]'s
+    /// `ALTER TABLE … RENAME TO new_name` or `ALTER INDEX … RENAME TO new_name` — give a
+    /// relation a new name. 18.6's `RenameRelation` takes either statement over a table
+    /// or an index alike, so the statement decides only the command tag
+    /// ([`AlterRelationForm`]) and the relation decides the work. A table's rows,
+    /// indexes, constraints and sequences keep their own names, as on 18.6; every
+    /// catalog fact that names the table follows it — its indexes' table, the foreign
+    /// keys that reference it, its sequences' `OWNED BY`, and the qualifier of a stored
+    /// expression that names it — and so does the store's table. An index takes its
+    /// `PRIMARY KEY` / `UNIQUE` constraint's name with it ([`crate::executor`]'s
     /// `execute_alter_table_rename`).
     AlterTableRename {
         table: String,
         new_name: String,
-        /// `ALTER TABLE IF EXISTS`; see [`Plan::AlterTableAddColumn`].
+        /// `ALTER TABLE IF EXISTS` / `ALTER INDEX IF EXISTS`; see
+        /// [`Plan::AlterTableAddColumn`].
         table_if_exists: bool,
+        /// Which statement asked, for its command tag.
+        form: AlterRelationForm,
     },
 
     /// `ALTER TABLE … RENAME [COLUMN] column TO new_name` — give a column a new name.
@@ -1461,6 +1468,18 @@ pub enum Plan {
     AlterTableRenameColumn {
         table: String,
         column: String,
+        new_name: String,
+        /// `ALTER TABLE IF EXISTS`; see [`Plan::AlterTableAddColumn`].
+        table_if_exists: bool,
+    },
+
+    /// `ALTER TABLE … RENAME CONSTRAINT constraint TO new_name` — give a `CHECK`, a
+    /// `FOREIGN KEY`, a `PRIMARY KEY` or a `UNIQUE` a new name; the last two rename
+    /// their index with them, as 18.6's `rename_constraint_internal` does
+    /// (`executor`'s `execute_alter_table_rename_constraint`).
+    AlterTableRenameConstraint {
+        table: String,
+        constraint: String,
         new_name: String,
         /// `ALTER TABLE IF EXISTS`; see [`Plan::AlterTableAddColumn`].
         table_if_exists: bool,
@@ -1500,11 +1519,11 @@ pub enum Plan {
         table_if_exists: bool,
     },
 
-    /// An `ALTER TABLE` operation pglet parses and does not perform: a clause it
-    /// tolerates as a no-op (`OWNER TO`, `SET STATISTICS`, and the other `pg_dump`
-    /// spellings with no data effect here), or one it refuses (`RENAME CONSTRAINT`,
-    /// `ALTER COLUMN … TYPE`, `DROP IDENTITY`, a `DROP CONSTRAINT` list with another
-    /// action in it, …).
+    /// An `ALTER TABLE` or `ALTER INDEX` operation pglet parses and does not perform: a
+    /// clause it tolerates as a no-op (`OWNER TO`, `SET STATISTICS`, and the other
+    /// `pg_dump` spellings with no data effect here), or one it refuses (`ALTER COLUMN …
+    /// TYPE`, `DROP IDENTITY`, a `DROP CONSTRAINT` list with another action in it, every
+    /// `ALTER INDEX` operation but `RENAME TO`, …).
     ///
     /// It is a plan rather than a parse-time answer so that the relation is looked up
     /// first, as 18.6 looks it up before it analyses any action: under `IF EXISTS` a
@@ -1523,6 +1542,8 @@ pub enum Plan {
         table_if_exists: bool,
         /// What the statement answers once its relation is settled.
         answer: UnperformedAlter,
+        /// Which statement asked, for the tag of an `IF EXISTS` skip.
+        form: AlterRelationForm,
     },
 
     /// `CREATE SEQUENCE [IF NOT EXISTS] name [options]` — register a named sequence
@@ -2223,6 +2244,31 @@ pub enum UnperformedAlter {
     /// answers the `NOTICE` and the tag before it analyses the operation. The plan's
     /// `table` is the name's last part, the one 18.6's notice prints.
     Skipped,
+}
+
+/// Which statement asked for a [`Plan::AlterTableRename`] or a
+/// [`Plan::AlterTableUnperformed`]: `ALTER TABLE` or `ALTER INDEX`.
+///
+/// 18.6 performs the same rename for either over a table or an index
+/// (`RenameRelation`), and tags the statement by what was written, not by what it
+/// renamed; an `IF EXISTS` skip carries the written statement's tag too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum AlterRelationForm {
+    /// `ALTER TABLE … RENAME TO`.
+    AlterTable,
+    /// `ALTER INDEX … RENAME TO`.
+    AlterIndex,
+}
+
+impl AlterRelationForm {
+    /// The statement's command tag.
+    #[must_use]
+    pub const fn command_tag(self) -> &'static str {
+        match self {
+            Self::AlterTable => "ALTER TABLE",
+            Self::AlterIndex => "ALTER INDEX",
+        }
+    }
 }
 
 /// The `OVERRIDING { SYSTEM | USER } VALUE` clause of an INSERT, controlling how a
@@ -3412,6 +3458,7 @@ impl Plan {
             | Self::AlterTableDropNotNull { .. }
             | Self::AlterTableRename { .. }
             | Self::AlterTableRenameColumn { .. }
+            | Self::AlterTableRenameConstraint { .. }
             | Self::AlterTableValidateConstraint { .. }
             | Self::AlterTableAddIdentity { .. }
             | Self::CreateSequence { .. }
@@ -4025,6 +4072,7 @@ impl Plan {
             | Self::AlterTableDropNotNull { .. }
             | Self::AlterTableRename { .. }
             | Self::AlterTableRenameColumn { .. }
+            | Self::AlterTableRenameConstraint { .. }
             | Self::AlterTableValidateConstraint { .. }
             | Self::AlterTableAddIdentity { .. }
             | Self::CreateSequence { .. }
@@ -4161,6 +4209,7 @@ impl Plan {
             | Self::AlterTableDropNotNull { .. }
             | Self::AlterTableRename { .. }
             | Self::AlterTableRenameColumn { .. }
+            | Self::AlterTableRenameConstraint { .. }
             | Self::AlterTableValidateConstraint { .. }
             | Self::AlterTableAddIdentity { .. }
             // A new sequence is catalog state that must persist on auto-commit.
@@ -4304,6 +4353,11 @@ impl Plan {
                 table_if_exists,
                 ..
             }
+            | Self::AlterTableRenameConstraint {
+                table,
+                table_if_exists,
+                ..
+            }
             | Self::AlterTableValidateConstraint {
                 table,
                 table_if_exists,
@@ -4377,6 +4431,7 @@ impl Plan {
                 | Self::AlterTableDropNotNull { .. }
                 | Self::AlterTableRename { .. }
                 | Self::AlterTableRenameColumn { .. }
+                | Self::AlterTableRenameConstraint { .. }
                 | Self::AlterTableValidateConstraint { .. }
                 | Self::AlterTableAddIdentity { .. }
                 // A DO block can run DDL (the idempotent `CREATE TYPE`), so treat it

@@ -11,6 +11,12 @@ released version under a fresh `## Unreleased` declaring a patch.
 ## Unreleased
 <!-- bump: patch -->
 
+- feat: `ALTER INDEX … RENAME TO` (was `42601`), and `ALTER TABLE … RENAME TO` over an index
+  (was `42809`): a `PRIMARY KEY`'s or `UNIQUE`'s constraint takes the index's new name;
+  every other `ALTER INDEX` operation is `0A000`
+- feat: `ALTER TABLE … RENAME CONSTRAINT` (was `0A000`) for a `CHECK`, `FOREIGN KEY`,
+  `PRIMARY KEY` or `UNIQUE`, the last two renaming their index; a `NOT NULL` stays `0A000`
+
 ## 0.3.0
 
 - feat: `WITH ORDINALITY` on a `FROM`-clause `unnest(…)` or `generate_series(…)`: a last

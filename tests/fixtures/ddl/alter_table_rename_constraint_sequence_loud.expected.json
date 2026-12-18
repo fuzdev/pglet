@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "42809",
+    "message": "cannot rename columns of relation \"rcs\""
+  }
+}

@@ -11,8 +11,8 @@ use crate::catalog::{ColumnDefault, IdentityGeneration, IndexKey, ReferentialAct
 use crate::executor::{IndexMethod, IsolationLevel};
 use crate::lexer::{Keyword, TokenKind};
 use crate::planner::{
-    AddConstraint, BuiltinFn, CheckConstraintDef, ColumnDef, CopyDirection, CopyFormat,
-    CopyOptions, DropConstraintAction, Expr, ForeignKeyDef, Literal, NoopCommand, Plan,
+    AddConstraint, AlterRelationForm, BuiltinFn, CheckConstraintDef, ColumnDef, CopyDirection,
+    CopyFormat, CopyOptions, DropConstraintAction, Expr, ForeignKeyDef, Literal, NoopCommand, Plan,
     SequenceFunc, SequenceOwnerSpec, SequenceRestart, UniqueConstraint, UnperformedAlter,
     contains_aggregate, contains_window, expr_contains_subquery, is_serial_type,
 };
@@ -936,19 +936,71 @@ impl Parser<'_> {
         })
     }
 
-    /// Dispatch an `ALTER …` statement: `ALTER SEQUENCE` or `ALTER TABLE`.
+    /// Dispatch an `ALTER …` statement: `ALTER SEQUENCE`, `ALTER INDEX` or `ALTER TABLE`.
     pub(super) fn parse_alter(&mut self) -> Result<Plan> {
         self.ts.expect_kw(Keyword::Alter)?;
         if self.ts.eat_kw(Keyword::Sequence)? {
             return self.parse_alter_sequence();
         }
+        if self.ts.eat_kw(Keyword::Index)? {
+            return self.parse_alter_index_body();
+        }
         self.ts.expect_kw(Keyword::Table)?;
         self.parse_alter_table_body()
     }
 
+    /// Parse an `ALTER INDEX [IF EXISTS] name <operation>` body. `RENAME TO new_name` is
+    /// a [`Plan::AlterTableRename`]: 18.6's `RenameRelation` serves both statements and
+    /// renames whatever relation the name holds, a table included, so only the command
+    /// tag tells them apart. Every other `ALTER INDEX` operation (`SET`, `RESET`,
+    /// `ATTACH PARTITION`, `ALTER COLUMN … SET STATISTICS`, …) is refused `0A000` over a
+    /// relation that exists, through the same [`Plan::AlterTableUnperformed`] an
+    /// unsupported `ALTER TABLE` operation takes. `IF EXISTS` follows
+    /// [`Self::parse_alter_table_body`]'s rule: carried to the executor, decided against
+    /// the catalog there.
+    fn parse_alter_index_body(&mut self) -> Result<Plan> {
+        let if_exists = self.eat_if_exists_before_name()?;
+        let parts = self.parse_dotted_name()?;
+        let rename = self.eat_ident("rename")?;
+        if rename {
+            self.ts.expect_kw(Keyword::To)?;
+        }
+        let new_name = if rename {
+            Some(self.expect_name("an index name")?)
+        } else {
+            None
+        };
+        if if_exists && qualifier_holds_no_relation(&parts) {
+            // The tail is still read, as `parse_alter_table_body` reads it.
+            self.skip_to_statement_end()?;
+            return Ok(Plan::AlterTableUnperformed {
+                table: parts[1].clone(),
+                table_if_exists: true,
+                answer: UnperformedAlter::Skipped,
+                form: AlterRelationForm::AlterIndex,
+            });
+        }
+        let table = self.reduce_grammar_name(&parts)?;
+        let Some(new_name) = new_name else {
+            self.skip_to_statement_end()?;
+            return Ok(Plan::AlterTableUnperformed {
+                table,
+                table_if_exists: if_exists,
+                answer: UnperformedAlter::Refused("ALTER INDEX is supported only as RENAME TO"),
+                form: AlterRelationForm::AlterIndex,
+            });
+        };
+        Ok(Plan::AlterTableRename {
+            table,
+            new_name,
+            table_if_exists: if_exists,
+            form: AlterRelationForm::AlterIndex,
+        })
+    }
+
     /// Parse an `ALTER TABLE [IF EXISTS] [ONLY] name <operation>` body into the matching
     /// `Plan::AlterTable*`, or a [`Plan::AlterTableUnperformed`] for an operation pglet
-    /// tolerates as a no-op (`OWNER TO`, …) or refuses (`RENAME CONSTRAINT`, …).
+    /// tolerates as a no-op (`OWNER TO`, …) or refuses (`ALTER COLUMN … TYPE`, …).
     /// The `ONLY` modifier (no table inheritance in pglet) is accepted and ignored.
     ///
     /// **`IF EXISTS` is carried to the executor, not decided against the catalog here.**
@@ -988,6 +1040,7 @@ impl Parser<'_> {
                 table,
                 table_if_exists: true,
                 answer: UnperformedAlter::Skipped,
+                form: AlterRelationForm::AlterTable,
             });
         }
         let table = self.reduce_grammar_name(&parts)?;
@@ -1033,30 +1086,27 @@ impl Parser<'_> {
                 table_if_exists: if_exists,
             })
         } else if self.eat_ident("rename")? {
-            // `ALTER TABLE … RENAME TO new_name` re-keys the table, and `RENAME [COLUMN]`
-            // renames a column. A rename of a constraint is refused loud (`0A000`) over a
-            // relation that exists, instead of the silent no-op the tolerated tail below
-            // would make of it (which would report success while a later reference to the
-            // new name fails "does not exist").
+            // `ALTER TABLE … RENAME TO new_name` re-keys the relation, `RENAME CONSTRAINT`
+            // renames a constraint, and `RENAME [COLUMN]` renames a column.
             if self.ts.eat_kw(Keyword::To)? {
                 let new_name = self.expect_name("a table name")?;
                 return Ok(Plan::AlterTableRename {
                     table,
                     new_name,
                     table_if_exists: if_exists,
+                    form: AlterRelationForm::AlterTable,
                 });
             }
-            // `RENAME CONSTRAINT c TO d` is refused; its grammar is read in full, so a
-            // malformed one is 18.6's `42601`. `RENAME [COLUMN] c TO d` renames a column.
             if self.ts.eat_kw(Keyword::Constraint)? {
-                self.expect_name("a constraint name")?;
+                let constraint = self.expect_name("a constraint name")?;
                 self.ts.expect_kw(Keyword::To)?;
-                self.expect_name("a new name")?;
-                return self.alter_table_unperformed(
+                let new_name = self.expect_name("a new name")?;
+                return Ok(Plan::AlterTableRenameConstraint {
                     table,
-                    if_exists,
-                    Some("ALTER TABLE … RENAME CONSTRAINT is not supported"),
-                );
+                    constraint,
+                    new_name,
+                    table_if_exists: if_exists,
+                });
             }
             self.ts.eat_kw(Keyword::Column)?;
             let column = self.expect_name("a column name")?;
@@ -1163,14 +1213,22 @@ impl Parser<'_> {
         if_exists: bool,
         refusal: Option<&'static str>,
     ) -> Result<Plan> {
-        while !self.ts.at_eof() && !self.ts.at(&TokenKind::Semicolon) {
-            self.ts.bump()?;
-        }
+        self.skip_to_statement_end()?;
         Ok(Plan::AlterTableUnperformed {
             table,
             table_if_exists: if_exists,
             answer: refusal.map_or(UnperformedAlter::Tolerated, UnperformedAlter::Refused),
+            form: AlterRelationForm::AlterTable,
         })
+    }
+
+    /// Read the tokens up to the statement's end, for an operation pglet does not
+    /// perform.
+    fn skip_to_statement_end(&mut self) -> Result<()> {
+        while !self.ts.at_eof() && !self.ts.at(&TokenKind::Semicolon) {
+            self.ts.bump()?;
+        }
+        Ok(())
     }
 
     /// Parse the tail of `ALTER TABLE … ADD …`: a table constraint (`PRIMARY KEY` /

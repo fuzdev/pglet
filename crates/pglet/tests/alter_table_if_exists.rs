@@ -50,7 +50,7 @@ fn a_present_table_runs_the_operation_and_a_missing_one_is_looked_up_first() {
     assert_eq!(db.schema().get_table("t").unwrap().columns.len(), 2);
 
     let err = db
-        .execute("ALTER TABLE IF EXISTS t RENAME CONSTRAINT c TO d")
+        .execute("ALTER TABLE IF EXISTS t ALTER COLUMN a TYPE text")
         .unwrap_err();
     assert_eq!(err.sqlstate(), "0A000");
     let err = db.execute("ALTER TABLE nz RENAME TO u").unwrap_err();
@@ -127,5 +127,31 @@ fn another_schemas_qualifier_skips_with_the_relations_own_name() {
         "ALTER TABLE elsewhere.nz ADD COLUMN x INT",
     ] {
         assert_eq!(db.execute(sql).unwrap_err().sqlstate(), "42P01", "{sql}");
+    }
+}
+
+/// `ALTER INDEX IF EXISTS` over a name no relation holds is the skip under the
+/// statement's own tag, `ALTER INDEX` — for a rename, a refused operation, and a
+/// qualifier naming no schema alike, as on 18.7.
+#[test]
+fn alter_index_skips_under_its_own_tag() {
+    let mut db = Database::with_btree();
+    for sql in [
+        "ALTER INDEX IF EXISTS nz RENAME TO other",
+        "ALTER INDEX IF EXISTS nosuchschema.nz RENAME TO other",
+        "ALTER INDEX IF EXISTS nz SET (fillfactor = 50)",
+        "ALTER INDEX IF EXISTS nosuchschema.nz SET (fillfactor = 50)",
+    ] {
+        let result = db.execute(sql).unwrap().remove(0);
+        assert_eq!(result.command_tag, "ALTER INDEX", "{sql}");
+        assert_eq!(
+            result
+                .notices
+                .iter()
+                .map(|n| n.message.clone())
+                .collect::<Vec<_>>(),
+            vec!["relation \"nz\" does not exist, skipping".to_string()],
+            "{sql}"
+        );
     }
 }

@@ -1,0 +1,17 @@
+{
+  "rows": [
+    {
+      "conname": "cp_ident",
+      "contype": "p"
+    },
+    {
+      "conname": "cp_m_n_key",
+      "contype": "u"
+    },
+    {
+      "conname": "cp_v_unique",
+      "contype": "u"
+    }
+  ],
+  "rowCount": 3
+}

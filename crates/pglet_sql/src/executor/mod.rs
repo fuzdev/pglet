@@ -151,7 +151,13 @@ pub fn execute_with_storage<S: Storage>(
     if let Some((table, true)) = plan.alter_table_target()
         && schema.relation_kind(table).is_none()
     {
-        return Ok(alter_table_skipped(table));
+        let tag = match plan {
+            Plan::AlterTableRename { form, .. } | Plan::AlterTableUnperformed { form, .. } => {
+                form.command_tag()
+            }
+            _ => "ALTER TABLE",
+        };
+        return Ok(alter_table_skipped(tag, table));
     }
     match plan {
         // The clause locks no row: what it carries is for the host (`Plan::takes_writer`).
@@ -289,8 +295,11 @@ pub fn execute_with_storage<S: Storage>(
         }
 
         Plan::AlterTableRename {
-            table, new_name, ..
-        } => ddl::execute_alter_table_rename(schema, storage, table, new_name),
+            table,
+            new_name,
+            form,
+            ..
+        } => ddl::execute_alter_table_rename(schema, storage, table, new_name, *form),
 
         Plan::AlterTableValidateConstraint { table, name, .. } => {
             ddl::execute_alter_table_validate_constraint(schema, storage, table, name)
@@ -302,6 +311,13 @@ pub fn execute_with_storage<S: Storage>(
             new_name,
             ..
         } => ddl::execute_alter_table_rename_column(schema, table, column, new_name),
+
+        Plan::AlterTableRenameConstraint {
+            table,
+            constraint,
+            new_name,
+            ..
+        } => ddl::execute_alter_table_rename_constraint(schema, table, constraint, new_name),
 
         Plan::AlterTableAddIdentity {
             table,
@@ -319,7 +335,12 @@ pub fn execute_with_storage<S: Storage>(
             sequence_name.as_deref(),
         ),
 
-        Plan::AlterTableUnperformed { table, answer, .. } => match answer {
+        Plan::AlterTableUnperformed {
+            table,
+            answer,
+            form,
+            ..
+        } => match answer {
             UnperformedAlter::Tolerated => Ok(QueryResult::ddl("ALTER TABLE")),
             UnperformedAlter::Refused(_) if schema.relation_kind(table).is_none() => {
                 Err(crate::CatalogError::TableNotFound {
@@ -330,7 +351,7 @@ pub fn execute_with_storage<S: Storage>(
             UnperformedAlter::Refused(refusal) => {
                 Err(crate::Error::NotImplemented((*refusal).to_string()))
             }
-            UnperformedAlter::Skipped => Ok(alter_table_skipped(table)),
+            UnperformedAlter::Skipped => Ok(alter_table_skipped(form.command_tag(), table)),
         },
 
         Plan::CreateSequence {
@@ -816,15 +837,15 @@ fn undo_do_block<S: Storage>(
     rebuild_indexes_over_enums(schema, storage, &moved)
 }
 
-/// 18.6's answer to an `ALTER TABLE IF EXISTS` over a name no relation holds — a
-/// `NOTICE` naming the relation, and the `ALTER TABLE` tag — the statement's operation
-/// never reached. Only a name **no relation** holds skips
+/// 18.6's answer to an `ALTER TABLE IF EXISTS` or `ALTER INDEX IF EXISTS` over a name no
+/// relation holds — a `NOTICE` naming the relation, and the written statement's `tag` —
+/// the statement's operation never reached. Only a name **no relation** holds skips
 /// ([`Plan::alter_table_target`]'s caller): over an index or a sequence the operation
 /// runs and meets the wrong-kind refusal it meets without `IF EXISTS` (`ALTER TABLE
 /// IF EXISTS <a sequence> ADD COLUMN …` is `42809` on 18.6, measured).
-fn alter_table_skipped(table: &str) -> QueryResult {
+fn alter_table_skipped(tag: &'static str, table: &str) -> QueryResult {
     QueryResult::ddl_with_notice(
-        "ALTER TABLE",
+        tag,
         format!("relation \"{table}\" does not exist, skipping"),
     )
 }

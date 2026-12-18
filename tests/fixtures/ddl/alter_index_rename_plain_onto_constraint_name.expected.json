@@ -1,0 +1,17 @@
+{
+  "rows": [
+    {
+      "indexname": "cp_m_n_key"
+    },
+    {
+      "indexname": "cp_n_check"
+    },
+    {
+      "indexname": "cp_pkey"
+    },
+    {
+      "indexname": "cp_v_key"
+    }
+  ],
+  "rowCount": 4
+}

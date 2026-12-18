@@ -1,0 +1,41 @@
+{
+  "rows": [
+    {
+      "conname": "cc_parent",
+      "contype": "f",
+      "index_name": "cp_key",
+      "relname": "cc"
+    },
+    {
+      "conname": "cc_pm_pn_fkey",
+      "contype": "f",
+      "index_name": "cp_pair",
+      "relname": "cc"
+    },
+    {
+      "conname": "cp_key",
+      "contype": "p",
+      "index_name": "cp_key",
+      "relname": "cp"
+    },
+    {
+      "conname": "cp_pair",
+      "contype": "u",
+      "index_name": "cp_pair",
+      "relname": "cp"
+    },
+    {
+      "conname": "cp_positive",
+      "contype": "c",
+      "index_name": "",
+      "relname": "cp"
+    },
+    {
+      "conname": "cp_v_key",
+      "contype": "u",
+      "index_name": "cp_v_key",
+      "relname": "cp"
+    }
+  ],
+  "rowCount": 6
+}

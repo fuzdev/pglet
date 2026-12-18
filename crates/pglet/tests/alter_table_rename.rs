@@ -1,7 +1,9 @@
 //! `ALTER TABLE … RENAME TO` on a file-backed `Database`: the store's directory follows
-//! the catalog across a reopen, and a block's rename taken back — whole or to a
-//! savepoint — leaves the directory, the tree's entry and the catalog as they were, so
-//! a reopen finds the table under its old name with its rows and indexes.
+//! the catalog across a reopen, as do an index's and a constraint's new names, and a
+//! block's rename taken back — whole or to a savepoint — leaves the directory, the
+//! tree's entry and the catalog as they were, so a reopen finds the table under its old
+//! name with its rows and indexes. Also the command tags, which the differential
+//! fixtures do not compare.
 
 #![expect(
     clippy::unwrap_used,
@@ -215,4 +217,102 @@ fn a_rolled_back_rename_leaves_in_block_index_reads_on_the_table() {
         assert_eq!(rows(&mut db, query), want, "{query}, savepoint {savepoint}");
         db.execute("ROLLBACK").unwrap();
     }
+}
+
+/// `ALTER INDEX … RENAME TO` and `ALTER TABLE … RENAME CONSTRAINT` are catalog writes:
+/// the new names survive a reopen and still enforce under them (the store's index is
+/// keyed by its OID, which the rename keeps), and a block's renames taken back leave
+/// the old names behind.
+#[test]
+fn renamed_indexes_and_constraints_keep_their_names_and_enforce_across_a_reopen() {
+    let dir = ScratchDir::new("rename_index_reopen");
+    {
+        let mut db = Database::open(&dir.path).unwrap();
+        db.execute("CREATE TABLE ka (id INT PRIMARY KEY, v TEXT UNIQUE, n INT CHECK (n > 0))")
+            .unwrap();
+        db.execute("CREATE INDEX ka_n ON ka (n)").unwrap();
+        db.execute("CREATE TABLE kb (a INT REFERENCES ka (id))")
+            .unwrap();
+        db.execute("INSERT INTO ka VALUES (1, 'a', 1)").unwrap();
+        db.execute("ALTER INDEX ka_n RENAME TO ka_by_n").unwrap();
+        db.execute("ALTER INDEX ka_v_key RENAME TO ka_v_unique")
+            .unwrap();
+        db.execute("ALTER TABLE ka RENAME CONSTRAINT ka_pkey TO ka_key")
+            .unwrap();
+        db.execute("ALTER TABLE ka RENAME CONSTRAINT ka_n_check TO ka_positive")
+            .unwrap();
+        db.execute("ALTER TABLE kb RENAME CONSTRAINT kb_a_fkey TO kb_parent")
+            .unwrap();
+        db.execute("BEGIN").unwrap();
+        db.execute("ALTER INDEX ka_by_n RENAME TO ka_gone").unwrap();
+        db.execute("ALTER TABLE ka RENAME CONSTRAINT ka_positive TO ka_gone2")
+            .unwrap();
+        db.execute("ROLLBACK").unwrap();
+    }
+    let mut db = Database::open(&dir.path).unwrap();
+    assert_eq!(
+        rows(
+            &mut db,
+            "SELECT indexname FROM pg_indexes WHERE tablename = 'ka' ORDER BY 1"
+        ),
+        [
+            "Text(\"ka_by_n\")",
+            "Text(\"ka_key\")",
+            "Text(\"ka_v_unique\")"
+        ]
+    );
+    assert_eq!(
+        rows(
+            &mut db,
+            "SELECT c.conname FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid \
+             WHERE t.relname IN ('ka', 'kb') AND c.contype <> 'n' ORDER BY 1"
+        ),
+        [
+            "Text(\"ka_key\")",
+            "Text(\"ka_positive\")",
+            "Text(\"ka_v_unique\")",
+            "Text(\"kb_parent\")"
+        ]
+    );
+    for (sql, code, name) in [
+        ("INSERT INTO ka VALUES (1, 'b', 1)", "23505", "ka_key"),
+        ("INSERT INTO ka VALUES (2, 'a', 1)", "23505", "ka_v_unique"),
+        ("INSERT INTO ka VALUES (3, 'c', 0)", "23514", "ka_positive"),
+        ("INSERT INTO kb VALUES (9)", "23503", "kb_parent"),
+    ] {
+        let err = db.execute(sql).unwrap_err();
+        assert_eq!(err.sqlstate(), code, "{sql}: {err}");
+        assert!(err.to_string().contains(name), "{sql}: {err}");
+    }
+    assert_eq!(rows(&mut db, "SELECT id FROM ka WHERE n = 1"), ["Int4(1)"]);
+}
+
+/// A relation rename is tagged by the statement written, not the relation renamed, as
+/// on 18.7: `ALTER INDEX` over a table and `ALTER TABLE` over an index each rename it
+/// under their own tag. `RENAME CONSTRAINT` is `ALTER TABLE`.
+#[test]
+fn a_rename_takes_the_written_statement_s_tag() {
+    let mut db = Database::with_btree();
+    db.execute("CREATE TABLE tg (id INT PRIMARY KEY, n INT)")
+        .unwrap();
+    db.execute("CREATE INDEX tg_n ON tg (n)").unwrap();
+    for (sql, tag) in [
+        ("ALTER INDEX tg_n RENAME TO tg_n2", "ALTER INDEX"),
+        ("ALTER TABLE tg_n2 RENAME TO tg_n3", "ALTER TABLE"),
+        ("ALTER INDEX tg RENAME TO th", "ALTER INDEX"),
+        (
+            "ALTER TABLE th RENAME CONSTRAINT tg_pkey TO th_pkey",
+            "ALTER TABLE",
+        ),
+    ] {
+        let result = db.execute(sql).unwrap().remove(0);
+        assert_eq!(result.command_tag, tag, "{sql}");
+    }
+    assert_eq!(
+        rows(
+            &mut db,
+            "SELECT indexname FROM pg_indexes WHERE tablename = 'th' ORDER BY 1"
+        ),
+        ["Text(\"tg_n3\")", "Text(\"th_pkey\")"]
+    );
 }
