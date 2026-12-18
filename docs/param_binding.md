@@ -220,7 +220,12 @@ inference reads, so restoring it keeps the generation and the cache keeps its pl
 covers the rollback of a block that ran only DML, except in a block the host's
 `Database::schema_mut` reached, whose rollbacks do move it. `Database::schema_mut` can
 change anything, or replace the catalog, without moving the generation forward, so it
-empties the cache, as `Database::set_stack_budget` does. A `Database::fork` starts empty.
+empties the cache, as `Database::set_stack_budget` does. A `Database::fork` shares its
+base's cache, so a statement every fork of one base runs is parsed once. The generation
+can't tell two forks' catalogs apart (each moves its own from the same number), so the
+shared cache answers only at the generation it was shared at, which never changes. A
+database's generation never returns to a value it moved past, so one still there holds
+that catalog, and one that has moved reads a cache of its own.
 One input needs no field: whether the parser is inside a write statement
 (`planner::query`'s `WriteStatementGuard`), which narrows the index probes it plans, is
 read off the text alone and is never held at a top-level parse. Any other input the parser or the inference starts reading must become a stamp field or

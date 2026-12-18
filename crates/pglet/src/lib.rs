@@ -664,12 +664,10 @@ impl Database {
             stack_budget: self.stack_budget,
             catalog_depth: CatalogDepth::default(),
             drop_rolls_back: true,
-            // Not the parent's: from here each catalog moves its generation on its own,
-            // so one number can name two catalogs.
-            // TODO(perf): so sibling forks of one base each parse the statements they
-            // share; sharing a cache across them needs a catalog stamp no two lineages
-            // can reach.
-            plan_cache: PlanCache::default(),
+            // The parent's, shared while each catalog stays where it is now: from here
+            // each moves its generation on its own, so one number can name two catalogs,
+            // and one that moves reads a cache of its own (`plan_cache`).
+            plan_cache: self.plan_cache.share(&self.schema),
         })
     }
 
@@ -1150,7 +1148,7 @@ impl Database {
     /// What is held is bounded, short texts only, and never a statement that changes what
     /// a parse reads; it is emptied when the generation or those settings move, by
     /// [`Self::schema_mut`] and by [`Self::set_stack_budget`], and a [`Self::fork`]
-    /// starts with none. Natively a reused plan is not refused `54001` where its parse
+    /// shares its base's while both catalogs stay where they were at the fork. Natively a reused plan is not refused `54001` where its parse
     /// would be — a call from deeper in the caller's stack, or one made inside another
     /// database's `bind` callback — and its execution's own checks still run.
     ///
@@ -1283,7 +1281,9 @@ impl Database {
             } else {
                 pglet_sql::planner::ParamTargets::default()
             };
-            break self.plan_cache.insert(sql, Prepared { plan, targets });
+            break self
+                .plan_cache
+                .insert(sql, &self.schema, Prepared { plan, targets });
         };
         let Prepared { plan, targets } = &*prepared;
         let oids = &targets.types;

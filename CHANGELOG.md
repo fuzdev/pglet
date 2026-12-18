@@ -25,6 +25,8 @@ released version under a fresh `## Unreleased` declaring a patch.
   every row, and the `DELETE` deleted every row)
 - perf: the plan cache holds a statement text up to 16 KiB (was 4 KiB), so a long query a
   suite repeats is parsed once per database
+- perf: a fork shares its base's plan cache, so a statement every fork of a migrated base
+  runs (a test suite's per-test check) is parsed once rather than once per fork
 - perf: a subquery's equality on an enclosing query's column probes the subquery's index
   (`EXISTS (SELECT 1 FROM g WHERE g.parent_id = p.id)`), where it scanned the table once
   per enclosing row

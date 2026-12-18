@@ -36,7 +36,11 @@ pub struct Schema {
     /// catalog: a holder of `&mut Schema` can change it without moving the stamp, or
     /// replace it and move the stamp backwards, so a host door that hands one out drops
     /// what its own readers hold (`pglet::Database::schema_mut` drops the facade's plan
-    /// cache and measured depth); and a clone's stamp moves on its own from there. Purely
+    /// cache and measured depth); and a clone's stamp moves on its own from there. **Every
+    /// move is forward**, so a catalog that has moved past a value never stands at it again:
+    /// the facade's plan cache, shared by a database's forks at the value they held in common,
+    /// rests on that (`pglet`'s `plan_cache`), and a door that can set the stamp back leaves
+    /// what it shares, as `schema_mut` does. Purely
     /// runtime state (`#[serde(skip)]` — not persisted, resets to 0 on reopen). Not part
     /// of the on-disk format.
     #[serde(skip)]

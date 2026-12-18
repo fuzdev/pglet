@@ -18,6 +18,20 @@
 //! move the generation backwards by replacing the catalog, so it empties the cache
 //! ([`crate::Database::schema_mut`]).
 //!
+//! **A fork shares its base's cache** ([`PlanCache::share`]), so the statements a suite
+//! runs in every fork of one migrated base are parsed once, not once per fork. The
+//! generation alone cannot tell two databases' catalogs apart — two forks that each run
+//! one DDL reach the same number over different catalogs — so the shared cache answers
+//! only at the generation its databases held in common when it was shared: a database's
+//! generation never comes back to a value it has moved past (every move is forward, and
+//! the doors that can set it back or change the catalog without moving it — the host's
+//! mutable borrow, and a new stack budget, which the stamp does not hold — leave the
+//! shared cache), so a database still at that generation still holds that catalog. One
+//! that has moved goes on with a cache of its own (`PlanCache::of_catalog`), and so does a
+//! fork of it (`PlanCache::share`). So does one that looks up under another stamp than the
+//! one the shared cache holds statements under — natively, a fork on another thread, whose
+//! stack the stamp holds — rather than emptying the cache the others read.
+//!
 //! Natively the parser's byte check refuses `54001` against a limit made of the thread's
 //! stack (in the stamp: [`pglet_sql::depth::thread_stack_bounds`], which a declared stack
 //! and another thread move), the count's reserve (in the stamp, through the count), the
@@ -30,7 +44,7 @@
 //! when the same text is called from deeper, where its parse would be; its execution's own
 //! checks still run.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use pglet_sql::catalog::Schema;
 use pglet_sql::planner::{ParamTargets, Plan};
@@ -87,79 +101,148 @@ impl Stamp {
     }
 }
 
-/// One database's parsed statements, all under one [`Stamp`].
+/// A database's parsed statements, all under one [`Stamp`] — shared with its forks, and
+/// theirs, while their catalogs stay where they were when it was shared (the module's doc).
+#[derive(Debug, Default)]
+pub struct PlanCache {
+    held: Arc<Mutex<Held>>,
+}
+
+/// What a [`PlanCache`] holds.
 ///
 /// A list scanned by text rather than a map: it holds at most [`CAP`] texts, a comparison
 /// checks the length first, and a map's code costs the wasm build more.
 #[derive(Debug, Default)]
-pub struct PlanCache {
+struct Held {
     stamp: Stamp,
     entries: Vec<(Box<str>, Arc<Prepared>)>,
     /// The held texts' total length, at most [`HELD_TEXT_BUDGET`].
-    held_text: usize,
+    text_total: usize,
+    /// The catalog generation the databases sharing this cache hold in common, once a fork
+    /// has shared it; `None` while one database alone holds it.
+    shared_at: Option<u64>,
     /// Lookups answered from the cache.
     #[cfg(test)]
-    pub hits: usize,
+    hits: usize,
+}
+
+impl Held {
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.text_total = 0;
+    }
 }
 
 impl PlanCache {
+    fn held(&self) -> MutexGuard<'_, Held> {
+        // A panic while held leaves at worst a running total out of step with the entries,
+        // which bounds the cache and decides no answer.
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The cache a database reads under `stamp`, its catalog's and its thread's: this one,
+    /// unless it is shared and either the catalog has moved since it was shared, or it holds
+    /// statements under another stamp — another thread's, natively, whose stack differs.
+    /// Then an empty one of its own, which it keeps, rather than emptying the one the
+    /// others read.
+    fn of_catalog(&mut self, stamp: Stamp) -> &Self {
+        let leaves = {
+            let held = self.held();
+            held.shared_at.is_some_and(|generation| {
+                generation != stamp.generation || (stamp != held.stamp && !held.entries.is_empty())
+            })
+        };
+        if leaves {
+            *self = Self::default();
+        }
+        self
+    }
+
+    /// This cache, shared with a fork of the database whose catalog is `schema`: at that
+    /// catalog's generation, if it is not shared yet.
+    ///
+    /// The generation a cache is shared at never changes. A database that has moved past it
+    /// may reach, by its own changes, the number another reached by others, so sharing again
+    /// at its new generation would let the two read each other's statements; a fork of it
+    /// stands at its generation, not the shared one, and reads a cache of its own from its
+    /// first lookup ([`Self::of_catalog`]).
+    pub fn share(&self, schema: &Schema) -> Self {
+        self.held().shared_at.get_or_insert(schema.generation);
+        Self {
+            held: Arc::clone(&self.held),
+        }
+    }
+
     /// The statement `sql` parsed under `schema` and this thread's settings, if it is
     /// held. Under a stamp other than the held one, the cache is emptied first.
     pub fn get(&mut self, sql: &str, schema: &Schema) -> Option<Arc<Prepared>> {
         let stamp = Stamp::of(schema);
-        if stamp != self.stamp {
-            self.clear();
-            self.stamp = stamp;
+        let mut held = self.of_catalog(stamp).held();
+        if stamp != held.stamp {
+            held.clear();
+            held.stamp = stamp;
         }
-        let found = self
+        let found = held
             .entries
             .iter()
             .find(|(text, _)| **text == *sql)
             .map(|(_, prepared)| Arc::clone(prepared));
         #[cfg(test)]
         if found.is_some() {
-            self.hits += 1;
+            held.hits += 1;
         }
         found
     }
 
-    /// Hold `prepared` as `sql`'s, parsed under the stamp the [`Self::get`] that missed it
-    /// read — unless running it changes what a parse reads ([`Plan::mutates_schema`]), when
-    /// the next lookup would empty the cache anyway, its text is longer than
-    /// [`MAX_TEXT_BYTES`], or it is deeper than any thread may have to drop it
-    /// ([`droppable_anywhere`]). A cache holding [`CAP`] statements, or one this text would
-    /// take past [`HELD_TEXT_BUDGET`], is emptied first.
-    pub fn insert(&mut self, sql: &str, prepared: Prepared) -> Arc<Prepared> {
+    /// Hold `prepared` as `sql`'s, parsed under `schema` and this thread's settings —
+    /// unless running it changes what a parse reads ([`Plan::mutates_schema`]), when the
+    /// next lookup would empty the cache anyway, its text is longer than
+    /// [`MAX_TEXT_BYTES`], it is deeper than any thread may have to drop it
+    /// ([`droppable_anywhere`]), or the cache has gone to another stamp since the
+    /// [`Self::get`] that missed it (a database sharing it, on another thread). A cache
+    /// holding [`CAP`] statements, or one this text would take past [`HELD_TEXT_BUDGET`],
+    /// is emptied first.
+    pub fn insert(&mut self, sql: &str, schema: &Schema, prepared: Prepared) -> Arc<Prepared> {
         let prepared = Arc::new(prepared);
         if sql.len() <= MAX_TEXT_BYTES
             && !prepared.plan.mutates_schema()
             && droppable_anywhere(&prepared.plan)
         {
-            if self.entries.len() >= CAP || self.held_text + sql.len() > HELD_TEXT_BUDGET {
-                self.clear();
+            let stamp = Stamp::of(schema);
+            let mut held = self.of_catalog(stamp).held();
+            if held.stamp == stamp {
+                if held.entries.len() >= CAP || held.text_total + sql.len() > HELD_TEXT_BUDGET {
+                    held.clear();
+                }
+                held.text_total += sql.len();
+                held.entries.push((sql.into(), Arc::clone(&prepared)));
             }
-            self.held_text += sql.len();
-            self.entries.push((sql.into(), Arc::clone(&prepared)));
         }
         prepared
     }
 
-    /// Hold nothing.
+    /// Hold nothing: a database's own cache is emptied, and a shared one left for an empty
+    /// one of its own, the databases sharing it keeping theirs.
     pub fn clear(&mut self) {
-        self.entries.clear();
-        self.held_text = 0;
+        *self = Self::default();
+    }
+
+    /// Lookups answered from the cache, by every database sharing it.
+    #[cfg(test)]
+    pub fn hits(&self) -> usize {
+        self.held().hits
     }
 
     /// How many statements are held.
     #[cfg(test)]
-    pub const fn len(&self) -> usize {
-        self.entries.len()
+    pub fn len(&self) -> usize {
+        self.held().entries.len()
     }
 
     /// How much text is held, counted from the entries rather than the running total.
     #[cfg(test)]
     pub fn text_held(&self) -> usize {
-        self.entries.iter().map(|(text, _)| text.len()).sum()
+        self.held().entries.iter().map(|(text, _)| text.len()).sum()
     }
 }
 
@@ -221,7 +304,7 @@ mod tests {
     }
 
     fn hits(db: &Database) -> usize {
-        db.plan_cache.hits
+        db.plan_cache.hits()
     }
 
     /// The types `SELECT a FROM t WHERE a = $1` on `conn` hands its binding — the
@@ -685,20 +768,52 @@ mod tests {
         ok(&mut db, "ROLLBACK");
     }
 
-    /// A fork parses its own statements: it starts with nothing held, and a catalog
-    /// change on either side — which can take both to one generation — leaves the other's
-    /// answers alone.
+    /// Forks of one base read the statements it and every other fork parsed, while their
+    /// catalogs stay where the base's was: the second fork's first run is a hit.
     ///
-    /// Red with the fork handed its parent's statements (the count) and with one cache
-    /// shared by the lineage (the base infers the fork's type).
+    /// Red with a fork starting with nothing held (the hits).
     #[test]
-    fn a_fork_holds_its_own_statements() {
+    fn forks_of_one_base_read_each_others_statements() {
+        let mut base = Database::with_btree();
+        ok(&mut base, "CREATE TABLE t (a INT)");
+        ok(&mut base, "INSERT INTO t VALUES (1)");
+        let select = "SELECT a FROM t";
+        let mut first = base.fork().unwrap();
+        assert_eq!(ok(&mut first, select).rows, vec![vec![Value::Int4(1)]]);
+        assert_eq!(hits(&first), 0);
+        let mut second = base.fork().unwrap();
+        ok(&mut second, "INSERT INTO t VALUES (2)");
+        assert_eq!(
+            ok(&mut second, select).rows,
+            vec![vec![Value::Int4(1)], vec![Value::Int4(2)]],
+            "the plan is shared, the rows are the fork's"
+        );
+        assert_eq!(hits(&second), 1, "a sibling's statement, held");
+        assert_eq!(ok(&mut base, select).rows, vec![vec![Value::Int4(1)]]);
+        assert_eq!(hits(&base), 2, "and the base's");
+        let mut grandchild = second.fork().unwrap();
+        ok(&mut grandchild, select);
+        assert_eq!(hits(&grandchild), 3, "a fork of a fork shares it too");
+    }
+
+    /// A catalog change on either side of a fork — which can take both to one generation
+    /// over different catalogs — leaves the other's answers alone: the side that moved reads
+    /// a cache of its own.
+    ///
+    /// Red with the shared cache answering whatever a database's generation (the base
+    /// infers the fork's type).
+    #[test]
+    fn a_fork_whose_catalog_moves_holds_its_own_statements() {
         use pglet_sql::types::TypeOid::{Int4, Text};
         let mut base = Database::with_btree();
         ok(&mut base, "CREATE TABLE t (a INT)");
         assert_eq!(param_types(&mut base, 0), [Some(Int4)]);
         let mut fork = base.fork().unwrap();
-        assert_eq!(fork.plan_cache.len(), 0, "a fork starts with nothing held");
+        assert_eq!(
+            fork.plan_cache.len(),
+            1,
+            "a fork reads its base's statements"
+        );
         ok(&mut fork, "DROP TABLE t");
         ok(&mut fork, "CREATE TABLE t (a TEXT)");
         assert_eq!(param_types(&mut fork, 0), [Some(Text)]);
@@ -707,6 +822,83 @@ mod tests {
         assert_eq!(base.schema().generation, fork.schema().generation);
         assert_eq!(param_types(&mut base, 0), [Some(Int4)]);
         assert_eq!(param_types(&mut fork, 0), [Some(Text)]);
+    }
+
+    /// A base that moved after it was shared does not share the cache again at its new
+    /// generation: a fork that moved by its own change can stand at that number over
+    /// another catalog. Here each side adds a column `b` of its own type, one DDL apiece,
+    /// so both reach one generation still holding the shared cache.
+    ///
+    /// Red with a later fork sharing the cache again at the base's new generation (the
+    /// first fork infers the second's type).
+    #[test]
+    fn a_base_that_moved_does_not_share_again_at_its_new_generation() {
+        use pglet_sql::types::TypeOid::{Int4, Text};
+        fn b_type(db: &mut Database) -> Vec<Option<TypeOid>> {
+            let mut seen = Vec::new();
+            db.execute_bound("SELECT b FROM t WHERE b = $1", 0, |oids| {
+                seen = oids.to_vec();
+                Ok::<_, !>(vec![None; oids.len()])
+            })
+            .unwrap_or_else(|e| panic!("{e:?}"));
+            seen
+        }
+        let mut base = Database::with_btree();
+        ok(&mut base, "CREATE TABLE t (a INT)");
+        let mut first = base.fork().unwrap();
+        ok(&mut first, "ALTER TABLE t ADD COLUMN b INT");
+        ok(&mut base, "ALTER TABLE t ADD COLUMN b TEXT");
+        assert_eq!(first.schema().generation, base.schema().generation);
+        let mut second = base.fork().unwrap();
+        assert_eq!(b_type(&mut second), [Some(Text)]);
+        assert_eq!(b_type(&mut first), [Some(Int4)]);
+        assert_eq!(b_type(&mut base), [Some(Text)]);
+    }
+
+    /// Natively, forks on two threads — two stacks, so two stamps — each go on reading
+    /// what they parsed: the one whose stamp the shared cache does not hold leaves it for
+    /// one of its own rather than emptying the one the other reads.
+    ///
+    /// Red with a lookup under another stamp emptying the shared cache (no hit on either
+    /// side, the two taking turns).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn forks_on_two_threads_each_keep_their_statements() {
+        use std::sync::Barrier;
+        let mut base = Database::with_btree();
+        ok(&mut base, "CREATE TABLE t (a INT)");
+        let mut left = base.fork().unwrap();
+        let mut right = base.fork().unwrap();
+        let turns = Barrier::new(2);
+        let (left_hits, right_hits) = std::thread::scope(|scope| {
+            let turns = &turns;
+            let left = std::thread::Builder::new()
+                .stack_size(4 << 20)
+                .spawn_scoped(scope, move || {
+                    crate::set_thread_stack(4 << 20);
+                    for _ in 0..3 {
+                        ok(&mut left, "SELECT a FROM t");
+                        turns.wait();
+                        turns.wait();
+                    }
+                    hits(&left)
+                })
+                .unwrap();
+            let right = std::thread::Builder::new()
+                .stack_size(8 << 20)
+                .spawn_scoped(scope, move || {
+                    crate::set_thread_stack(8 << 20);
+                    for _ in 0..3 {
+                        turns.wait();
+                        ok(&mut right, "SELECT a FROM t");
+                        turns.wait();
+                    }
+                    hits(&right)
+                })
+                .unwrap();
+            (left.join().unwrap(), right.join().unwrap())
+        });
+        assert_eq!((left_hits, right_hits), (2, 2));
     }
 
     /// A full cache is emptied and goes on holding: a statement run after more distinct
