@@ -16,6 +16,8 @@ released version under a fresh `## Unreleased` declaring a patch.
   every other `ALTER INDEX` operation is `0A000`
 - feat: `ALTER TABLE … RENAME CONSTRAINT` (was `0A000`) for a `CHECK`, `FOREIGN KEY`,
   `PRIMARY KEY` or `UNIQUE`, the last two renaming their index; a `NOT NULL` stays `0A000`
+- perf: the plan cache holds a statement text up to 16 KiB (was 4 KiB), so a long query a
+  suite repeats is parsed once per database
 
 ## 0.3.0
 

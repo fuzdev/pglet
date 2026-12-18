@@ -42,8 +42,10 @@ const CAP: usize = 128;
 /// The longest text held. A plan is several times its text, so a long text — a seeding
 /// `INSERT … VALUES` of thousands of rows — is parsed at each run rather than pinned, and
 /// does not empty the cache of the short statements held beside it
-/// ([`HELD_TEXT_BUDGET`]).
-const MAX_TEXT_BYTES: usize = 4 * 1024;
+/// ([`HELD_TEXT_BUDGET`]). Sized above the long query a test suite repeats: fuz_app's
+/// database invariant check is one statement of about 8 KiB, and parsing it is almost all
+/// of its cost.
+const MAX_TEXT_BYTES: usize = 16 * 1024;
 
 /// The most text the held statements may total; the statement that would pass it empties
 /// the cache first. It bounds the text held, not the plans: a plan's size follows the
@@ -814,9 +816,9 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(",")
         };
-        let long = format!("SELECT count(*) AS n FROM (VALUES {}) v", rows(2000));
+        let long = format!("SELECT count(*) AS n FROM (VALUES {}) v", rows(5000));
         assert!(long.len() > super::MAX_TEXT_BYTES);
-        assert_eq!(ok(&mut db, &long).rows, vec![vec![Value::Int8(2000)]]);
+        assert_eq!(ok(&mut db, &long).rows, vec![vec![Value::Int8(5000)]]);
         assert_eq!(db.plan_cache.len(), 0, "a long text is not held");
         for n in 0..200 {
             // Distinct texts under the cut.

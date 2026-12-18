@@ -225,7 +225,7 @@ Any other input the parser or the inference starts reading must become a stamp f
 empty the cache when it changes. If it does neither, a held plan answers for a catalog or
 a setting it wasn't planned under, and no error says so.
 
-**Bounds.** At most 128 texts (`CAP`), none longer than 4 KiB (`MAX_TEXT_BYTES`), and at
+**Bounds.** At most 128 texts (`CAP`), none longer than 16 KiB (`MAX_TEXT_BYTES`), and at
 most 64 KiB of text held (`HELD_TEXT_BUDGET`). A statement that would go over either total
 empties the cache first. Some things aren't held: a plan that changes what a parse reads
 (`Plan::mutates_schema`), a text whose parse, statement count or inference fails, and
