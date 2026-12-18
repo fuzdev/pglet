@@ -3218,3 +3218,157 @@ fn an_aggregates_verdict_does_not_read_the_pass_own_branch_cast() {
         );
     }
 }
+
+/// `o(id, v)` and `g(id, oid, x)`, with a full index on `g.oid` and a partial one on
+/// `g.x`: the correlated-probe tests' schema.
+#[cfg(feature = "index_acceleration")]
+fn schema_with_correlated_child() -> Schema {
+    let mut schema = Schema::new();
+    for sql in [
+        "CREATE TABLE o (id INT PRIMARY KEY, v INT)",
+        "CREATE TABLE g (id INT, oid INT, x INT)",
+        "CREATE INDEX g_oid ON g(oid)",
+        "CREATE INDEX g_x_partial ON g(x) WHERE x > 0",
+    ] {
+        let p = plan_select(&schema, sql);
+        crate::executor::execute(&p, &mut schema).unwrap();
+    }
+    schema
+}
+
+/// The source of the nested level under a top-level `WHERE EXISTS (…)` that is the whole
+/// predicate.
+#[cfg(feature = "index_acceleration")]
+fn exists_source(plan: Plan) -> Plan {
+    let Plan::Filter {
+        predicate: Expr::Exists { plan, .. },
+        ..
+    } = from_source(plan)
+    else {
+        panic!("expected a WHERE EXISTS (…) over the FROM source");
+    };
+    from_source(*plan)
+}
+
+/// The probe key of an `IndexScan` (under an optional residual `Filter`), or `None` for
+/// any other shape.
+#[cfg(feature = "index_acceleration")]
+fn probe_key(source: &Plan) -> Option<(&str, &Expr, bool)> {
+    let scan = match source {
+        Plan::Filter { input, .. } => input.as_ref(),
+        other => other,
+    };
+    match scan {
+        Plan::IndexScan {
+            key_column,
+            key_value,
+            column_first,
+            ..
+        } => Some((key_column, key_value, *column_first)),
+        _ => None,
+    }
+}
+
+// Plan-shape assertions over an acceleration-only node: the stripped build plans
+// `Filter(Scan)` for every nested level, so there is no such shape to assert. No
+// differential fixture can see these: both plans answer the same rows.
+#[cfg(feature = "index_acceleration")]
+#[test]
+fn a_nested_level_probes_its_index_with_an_enclosing_column() {
+    let schema = schema_with_correlated_child();
+    let column = |table: Option<&str>, name: &str| Expr::Column {
+        table: table.map(str::to_owned),
+        name: name.to_owned(),
+    };
+    for (sql, key, column_first, residual) in [
+        (
+            "SELECT v FROM o WHERE EXISTS (SELECT 1 FROM g WHERE g.oid = o.id)",
+            column(Some("o"), "id"),
+            true,
+            false,
+        ),
+        (
+            "SELECT v FROM o WHERE EXISTS (SELECT 1 FROM g WHERE o.id = g.oid AND g.x < 3)",
+            column(Some("o"), "id"),
+            false,
+            true,
+        ),
+        // A bare name only the enclosing level carries.
+        (
+            "SELECT v FROM o WHERE EXISTS (SELECT 1 FROM g WHERE oid = v)",
+            column(None, "v"),
+            true,
+            false,
+        ),
+        // An alias over the outer table.
+        (
+            "SELECT 1 FROM o AS p WHERE EXISTS (SELECT 1 FROM g AS h WHERE h.oid = p.v)",
+            column(Some("p"), "v"),
+            true,
+            false,
+        ),
+    ] {
+        let source = exists_source(plan_select(&schema, sql));
+        let Some((key_column, key_value, first)) = probe_key(&source) else {
+            panic!("{sql}: expected an IndexScan, got {source:?}");
+        };
+        assert_eq!(key_column, "oid", "{sql}");
+        assert_eq!(*key_value, key, "{sql}");
+        assert_eq!(first, column_first, "{sql}");
+        assert_eq!(matches!(source, Plan::Filter { .. }), residual, "{sql}");
+    }
+}
+
+#[cfg(feature = "index_acceleration")]
+#[test]
+fn a_two_level_nest_probes_with_the_outermost_column() {
+    let schema = schema_with_correlated_child();
+    let sql = "SELECT v FROM o WHERE EXISTS (SELECT 1 FROM g WHERE g.x = 1 \
+               AND EXISTS (SELECT 1 FROM g AS h WHERE h.oid = o.id))";
+    let middle = exists_source(plan_select(&schema, sql));
+    let Plan::Filter { predicate, .. } = middle else {
+        panic!("expected the middle level's Filter, got {middle:?}");
+    };
+    let conjuncts = flatten_and(&predicate);
+    let Some(Expr::Exists { plan, .. }) = conjuncts
+        .iter()
+        .find(|e| matches!(e, Expr::Exists { .. }))
+        .copied()
+    else {
+        panic!("expected the inner EXISTS among {conjuncts:?}");
+    };
+    let inner = from_source(*plan.clone());
+    let Some((_, key_value, _)) = probe_key(&inner) else {
+        panic!("expected an IndexScan, got {inner:?}");
+    };
+    assert!(
+        matches!(key_value, Expr::Column { table: Some(t), name } if t == "o" && name == "id"),
+        "{key_value:?}"
+    );
+}
+
+#[cfg(feature = "index_acceleration")]
+#[test]
+fn a_nested_level_keeps_its_scan_where_no_enclosing_column_keys_an_index() {
+    let schema = schema_with_correlated_child();
+    for sql in [
+        // The bare name is the nested level's own column.
+        "SELECT v FROM o WHERE EXISTS (SELECT 1 FROM g WHERE oid = x)",
+        // The nested level's alias shadows the outer table's name.
+        "SELECT v FROM o WHERE EXISTS (SELECT 1 FROM g AS o WHERE o.oid = o.id)",
+        // An expression over the outer column, which a probe would evaluate even over
+        // an empty table.
+        "SELECT v FROM o WHERE EXISTS (SELECT 1 FROM g WHERE g.oid = o.id + 0)",
+        // No index on the compared column, and only a partial one on `x`.
+        "SELECT v FROM o WHERE EXISTS (SELECT 1 FROM g WHERE g.id = o.id)",
+        "SELECT v FROM o WHERE EXISTS (SELECT 1 FROM g WHERE g.x = o.id)",
+        // Not an equality.
+        "SELECT v FROM o WHERE EXISTS (SELECT 1 FROM g WHERE g.oid < o.id)",
+    ] {
+        let source = exists_source(plan_select(&schema, sql));
+        assert!(
+            matches!(&source, Plan::Filter { input, .. } if matches!(**input, Plan::Scan { .. })),
+            "{sql}: expected Filter(Scan), got {source:?}"
+        );
+    }
+}

@@ -102,6 +102,28 @@ store. An answer can't show that the range is still read through the index, so t
 checked by `crates/pglet_sql/tests/engine_index.rs`, which counts whole-table reads, and
 by the plan assertions next to the embed tests.
 
+## A probe keyed by an enclosing row
+
+A subquery's equality on an enclosing query's column probes the subquery's index:
+`EXISTS (SELECT 1 FROM g WHERE g.parent_id = p.id)` looks up `g.parent_id` once per
+`p` row instead of scanning `g`, which makes a correlated `EXISTS`, `IN` or scalar
+subquery over an indexed foreign key cost the rows it finds rather than the table.
+
+The subquery is planned before the enclosing query has a scope, so its own planning
+can't tell an enclosing column from a missing one. `planner::correlation`'s re-walk
+can: there, a `Filter(Scan)` conjunct `col = <ref>` becomes an `IndexScan` when `col`
+has a single-column full B-tree index and `<ref>` is a **bare** column the chained
+scope proves binds to an enclosing level, so the subquery's own relation never claims
+the name. The key resolves through the enclosing row's frame, as it did in the filter,
+and gets the exact-or-decline rule above like a `$N` does. A bare column can't fail to
+evaluate; an expression over one can, and a probe evaluates its key once even over an
+empty table, so no other key is taken. A level its own planning already probed keeps
+that probe. Like every probe, it changes which rows reach the residual
+(§ The starved-leaf exception).
+
+Fixtures: `index/correlated_probe_*.sql`; the plan shapes are asserted in
+`planner::tests`.
+
 ## A write's target rows
 
 **A simple `UPDATE` or `DELETE` uses the read path's equality probe only where nothing

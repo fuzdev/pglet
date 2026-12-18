@@ -18,6 +18,9 @@ released version under a fresh `## Unreleased` declaring a patch.
   `PRIMARY KEY` or `UNIQUE`, the last two renaming their index; a `NOT NULL` stays `0A000`
 - perf: the plan cache holds a statement text up to 16 KiB (was 4 KiB), so a long query a
   suite repeats is parsed once per database
+- perf: a subquery's equality on an enclosing query's column probes the subquery's index
+  (`EXISTS (SELECT 1 FROM g WHERE g.parent_id = p.id)`), where it scanned the table once
+  per enclosing row
 
 ## 0.3.0
 

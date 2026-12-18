@@ -29,9 +29,47 @@ pub fn find_index_equality(
     alias: Option<&str>,
     schema: &Schema,
 ) -> Option<(i32, String, Expr, bool, Option<Expr>)> {
+    find_index_equality_keyed(predicate, table, alias, schema, is_row_independent)
+}
+
+/// [`find_index_equality`] with the key rule widened by `is_outer_column`: a conjunct
+/// `indexed_col = <ref>` qualifies when `<ref>` is a bare column reference
+/// `is_outer_column` proves binds to an **enclosing** query level, as well as when it is
+/// row-independent. `planner::correlation`'s re-walk is the caller, the one place a
+/// nested level's chained scope exists to prove that.
+///
+/// An outer column is one value for the whole run of the nested level — the executor
+/// pushes the enclosing row as a frame before it runs the level, and an index probe
+/// evaluates its key against no row of its own, so the reference resolves through that
+/// frame (`executor::expr::eval`'s `resolve_column`), as it does in the `Filter` it
+/// replaces. Its evaluation cannot fail, so the probe raises nothing the scan would not.
+/// Only a bare column is admitted: a cast or any other expression over one can fail,
+/// and a probe evaluates its key once even over an empty table, where the scan
+/// evaluates nothing.
+pub fn find_index_equality_correlated(
+    predicate: &Expr,
+    table: &str,
+    alias: Option<&str>,
+    schema: &Schema,
+    is_outer_column: impl Fn(Option<&str>, &str) -> bool,
+) -> Option<(i32, String, Expr, bool, Option<Expr>)> {
+    find_index_equality_keyed(predicate, table, alias, schema, |e| {
+        is_row_independent(e)
+            || matches!(e, Expr::Column { table: q, name } if name != "*" && is_outer_column(q.as_deref(), name))
+    })
+}
+
+/// [`find_index_equality`]'s body, over a key rule `key_ok`.
+fn find_index_equality_keyed(
+    predicate: &Expr,
+    table: &str,
+    alias: Option<&str>,
+    schema: &Schema,
+    key_ok: impl Fn(&Expr) -> bool,
+) -> Option<(i32, String, Expr, bool, Option<Expr>)> {
     let conjuncts = flatten_and(predicate);
     for (i, conj) in conjuncts.iter().enumerate() {
-        if let Some((col, value, column_first)) = eq_column_and_value(conj, table, alias)
+        if let Some((col, value, column_first)) = eq_column_and_value(conj, table, alias, &key_ok)
             && let Some(index) = single_column_index_for(schema, table, &col)
         {
             // Re-AND the other conjuncts as the residual filter.
@@ -260,6 +298,7 @@ fn eq_column_and_value<'a>(
     expr: &'a Expr,
     table: &str,
     alias: Option<&str>,
+    key_ok: impl Fn(&Expr) -> bool,
 ) -> Option<(String, &'a Expr, bool)> {
     let Expr::BinaryOp {
         left,
@@ -270,12 +309,12 @@ fn eq_column_and_value<'a>(
         return None;
     };
     if let Some(col) = column_name_for(left, table, alias)
-        && is_row_independent(right)
+        && key_ok(right)
     {
         return Some((col, right, true));
     }
     if let Some(col) = column_name_for(right, table, alias)
-        && is_row_independent(left)
+        && key_ok(left)
     {
         return Some((col, left, false));
     }

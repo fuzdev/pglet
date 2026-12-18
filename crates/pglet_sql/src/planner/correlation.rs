@@ -631,7 +631,13 @@ fn walk_level(
                 rewrite,
                 chain_is_complete,
             )?;
-            walk_level(input, here, outer, schema, rewrite, chain_is_complete)
+            walk_level(input, here, outer, schema, rewrite, chain_is_complete)?;
+            // A nested level is the only one with enclosing levels to key a probe from.
+            #[cfg(feature = "index_acceleration")]
+            if rewrite {
+                lift_correlated_probe(plan, here, schema);
+            }
+            Ok(())
         }
         Plan::Project {
             input,
@@ -677,6 +683,59 @@ fn walk_level(
         }
         _ => walk_level_rest(plan, here, outer, schema, rewrite, chain_is_complete),
     }
+}
+
+/// Turn a nested level's `Filter(Scan t)` into an index probe keyed by an enclosing
+/// level's column, where a conjunct `t.col = <outer column>` has a single-column index
+/// on `col` — `g.cell_id = c.id` inside `EXISTS (SELECT 1 FROM cell_grant g WHERE …)`,
+/// which otherwise scans `t` once per enclosing row.
+///
+/// The level's own lowering could not take it: the sub-plan is lowered before the
+/// enclosing query has a scope, so an outer reference was not yet provably outer
+/// (`super::index_selection`'s `is_row_independent` declines every column). Here the
+/// chained scope proves it ([`ColumnScope::enclosing_binding`]): a reference binds to an
+/// enclosing level exactly when this level does not bind it, so the inner relation
+/// never claims the name and the probe's key resolves through the same outer frame the
+/// `Filter` read it from. The predicate is the one this walk just resolved, so the key
+/// and residual carry its coercions. Only a level the first lowering left as
+/// `Filter(Scan)` is taken: one that already probes keeps its probe.
+///
+/// What a probe changes is which rows reach the residual, the trade every index probe
+/// makes (`docs/indexes.md` § The starved-leaf exception).
+#[cfg(feature = "index_acceleration")]
+fn lift_correlated_probe(plan: &mut Plan, here: &ColumnScope, schema: &Schema) {
+    let Plan::Filter { input, predicate } = plan else {
+        return;
+    };
+    let Plan::Scan { table, alias } = input.as_ref() else {
+        return;
+    };
+    let Some((index_oid, key_column, key_value, column_first, residual)) =
+        super::index_selection::find_index_equality_correlated(
+            predicate,
+            table,
+            alias.as_deref(),
+            schema,
+            |qualifier, name| here.enclosing_binding(qualifier, name).is_some(),
+        )
+    else {
+        return;
+    };
+    let scan = Plan::IndexScan {
+        table: table.clone(),
+        alias: alias.clone(),
+        index_oid,
+        key_column,
+        key_value: Box::new(key_value),
+        column_first,
+    };
+    *plan = match residual {
+        Some(rest) => Plan::Filter {
+            input: Box::new(scan),
+            predicate: rest,
+        },
+        None => scan,
+    };
 }
 
 /// The right side of a join that holds a `LATERAL` item ([`Plan::has_lateral_item`]),
@@ -901,11 +960,11 @@ fn walk_level_rest(
         // An index probe's column is always a level-0 relation of the level being
         // resolved, so chaining the enclosing levels onto the scope cannot change the
         // type that column resolves to — the widened scope reaches the same verdict as
-        // the narrow one. And `is_row_independent` (`index_selection.rs`) admits only
-        // `Expr::Literal` / `Parameter` / `Bound` as a probe value, so a sub-plan
-        // carrying an outer reference can never occupy one of these slots in the first
-        // place. The arms stay because they cost nothing and keep the walk total over
-        // the plan IR as these shapes grow.
+        // the narrow one. A probe value is row-independent (`is_row_independent`,
+        // `index_selection.rs`) or a bare column [`lift_correlated_probe`] proved binds
+        // to an enclosing level, which a re-visit leaves as it is: the outer level it
+        // binds to is in every later, wider chain too. The arms stay because they cost
+        // nothing and keep the walk total over the plan IR as these shapes grow.
         #[cfg(feature = "index_acceleration")]
         Plan::IndexScan { key_value, .. } => visit(key_value),
         #[cfg(feature = "index_acceleration")]
