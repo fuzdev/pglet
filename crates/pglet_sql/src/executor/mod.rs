@@ -436,6 +436,7 @@ pub fn execute_with_storage<S: Storage>(
 
         Plan::Delete {
             table,
+            alias,
             filter,
             target_probe,
             returning,
@@ -443,6 +444,7 @@ pub fn execute_with_storage<S: Storage>(
             schema,
             storage,
             table,
+            alias.as_deref(),
             filter.as_ref(),
             target_probe.as_deref(),
             returning,

@@ -33,11 +33,13 @@ use super::constraints::{
     probe_conflict, probe_target_less_conflict, validate_column,
 };
 use super::expr::{
-    ColumnResolver, EvalEnv, JoinColumnMap, OuterFrame, ScopeIdentity, SimpleColumns, SubqueryExec,
-    eval_expr, eval_expr_env, eval_expr_full, eval_expr_join, predicate_holds, values_equal,
+    ColumnRef, ColumnResolver, EvalEnv, JoinColumnMap, OuterFrame, ScopeIdentity, SimpleColumns,
+    SubqueryExec, eval_expr, eval_expr_env, eval_expr_full, predicate_holds, values_equal,
 };
 use super::helpers::{finish_returning, get_table_or_err, table_column_descs};
-use super::query::{eval_expr_subquery, execute_plan_node, get_table_name_from_plan};
+use super::query::{
+    eval_expr_subquery, eval_expr_subquery_with, execute_plan_node, get_table_name_from_plan,
+};
 use super::sequence::{SequenceSession, eval_sequence_fn};
 use super::types::{QueryResult, RowId};
 
@@ -231,8 +233,7 @@ fn substitute_nextval(
 ///
 /// `table_alias` is the effective name for alias-aware qualified-column resolution —
 /// Postgres's RTE `eref`: for UPDATE the alias when one is written and the table's own
-/// name when none is (`alias.unwrap_or(table)`), for DELETE the table name, since the
-/// parser has no `DELETE FROM t [AS] x`. Its two call sites are `collect_updated_simple`
+/// name when none is (`alias.unwrap_or(table)`), and the same for DELETE. Its two call sites are `collect_updated_simple`
 /// and `execute_delete`, and **both pass `Some(…)`** — so the `None` arm, which resolves
 /// bare names only and whose cost is the write recorded in
 /// `EDGES.md` (*Qualifier-blind name resolution*), is not reachable from either. It is still an
@@ -909,6 +910,7 @@ pub fn execute_update<S: Storage>(
         col_names: &col_names,
         col_types: &col_types,
         col_enums: &col_enums,
+        enums: &enums,
         checks: &checks,
         indexes: &indexes,
         assignment_indices: &assignment_indices,
@@ -1038,6 +1040,9 @@ struct UpdateCtx<'a> {
     /// CHECK comparison over an enum column order by member position (see
     /// `ColumnResolver::column_enum_order`).
     col_enums: &'a [Option<&'a [String]>],
+    /// The catalog's enum types as the statement began, which the `UPDATE … FROM` path's
+    /// source columns take their member orders from.
+    enums: &'a BTreeMap<String, crate::catalog::EnumType>,
     checks: &'a [(String, Expr)],
     indexes: &'a [PreparedIndex],
     assignment_indices: &'a [(usize, Expr)],
@@ -1082,11 +1087,13 @@ struct UpdateCtx<'a> {
 /// other RHS evaluates normally, and an eval error **propagates** (correct-or-loud
 /// — a SET-RHS error was previously swallowed and the column's old value silently
 /// kept, diverging from Postgres which errors).
-fn assign_row<R: ColumnResolver>(
+fn assign_row<S: Storage, R: ColumnResolver>(
     ctx: &UpdateCtx<'_>,
     resolver: &R,
+    frame: &RowFrame<'_>,
     old_row: &[Value],
     schema: &mut Schema,
+    storage: &S,
     env: EvalEnv<'_>,
 ) -> Result<Vec<Value>> {
     let mut new_row = old_row.to_vec();
@@ -1098,18 +1105,25 @@ fn assign_row<R: ColumnResolver>(
             // Coerce the assigned value to the column type (+ NUMERIC typmod),
             // matching INSERT so a `SET n = <literal>` stores the column's type.
             coerce_column_value(
-                eval_expr_full(
+                // With subqueries, `old_row` their outer frame. The catalog is lent per
+                // evaluation rather than once for the function, because the `DEFAULT`
+                // arm above needs `&mut schema.sequences` and the two borrows must not
+                // overlap. Lending is what makes a catalog-reading expression
+                // (`pg_get_constraintdef`, `::regclass`) answer in a `SET` the same way
+                // it answers in a `SELECT`. A subquery reads `storage` before any of the
+                // statement's writes — every row is collected first — so it sees the
+                // statement's snapshot, as 18.6's `SET` does.
+                eval_expr_subquery_with(
                     expr,
                     resolver,
+                    frame.names,
+                    frame.types,
+                    frame.enums,
+                    frame.identity,
                     old_row,
-                    SubqueryExec::NONE,
-                    // The catalog is lent per evaluation rather than once for the
-                    // function, because the `DEFAULT` arm above needs
-                    // `&mut schema.sequences` and the two borrows must not overlap.
-                    // Lending is what makes a catalog-reading expression
-                    // (`pg_get_constraintdef`, `::regclass`) answer in a `SET` the same
-                    // way it answers in a `SELECT`.
-                    env.with_schema(&*schema),
+                    &*schema,
+                    storage,
+                    env,
                 )?,
                 col,
             )?
@@ -1120,6 +1134,16 @@ fn assign_row<R: ColumnResolver>(
         new_row[*idx] = val;
     }
     Ok(new_row)
+}
+
+/// The row an `UPDATE`'s `SET` and `UPDATE … FROM`'s `WHERE` evaluate over, as the outer
+/// frame a subquery there resolves an enclosing column against: the target alone under its
+/// effective name, or `target ++ source` addressed by `(relation, column)` pairs.
+struct RowFrame<'a> {
+    names: &'a [&'a str],
+    types: &'a [TypeOid],
+    enums: &'a [Option<&'a [String]>],
+    identity: ScopeIdentity<'a>,
 }
 
 /// Check the post-update target `row` (NOT NULL / CHECK / each index entry) and write it.
@@ -1187,9 +1211,15 @@ fn collect_updated_simple<S: Storage>(
         env,
     )?;
 
+    let frame = RowFrame {
+        names: ctx.col_names,
+        types: ctx.col_types,
+        enums: ctx.col_enums,
+        identity: ScopeIdentity::Single(effective),
+    };
     let mut updated = Vec::with_capacity(matching.len());
     for (id, old_row) in matching {
-        let new_row = assign_row(ctx, &resolver, &old_row, schema, env)?;
+        let new_row = assign_row(ctx, &resolver, &frame, &old_row, schema, storage, env)?;
         // NOT NULL **per row, here** — the position `validate_column` held before the
         // check became row-scoped. 18.6 constrains each new tuple inside `ExecUpdate`
         // before moving to the next, so row i's null outranks row j's coercion failure:
@@ -1242,6 +1272,40 @@ fn collect_updated_from<S: Storage>(
     let target_cols = table_column_descs(ctx.table_def);
     col_map.add_columns(effective, &target_cols, 0, &schema.enums);
     col_map.add_columns(&from_name, &from_columns, target_len, &schema.enums);
+    // The same namespace as the outer frame a `WHERE` or `SET` subquery reads, by the
+    // `(relation, column)` pairs no quoted column name can forge, as `RETURNING`'s is.
+    let refs: Vec<ColumnRef> = target_cols
+        .iter()
+        .map(|c| ColumnRef::of(effective, &c.name))
+        .chain(
+            from_columns
+                .iter()
+                .map(|c| ColumnRef::of(&from_name, &c.name)),
+        )
+        .collect();
+    let frame_names: Vec<String> = refs
+        .iter()
+        .map(|r| format!("{}.{}", r.relation.as_deref().unwrap_or_default(), r.name))
+        .collect();
+    let frame_names: Vec<&str> = frame_names.iter().map(String::as_str).collect();
+    let frame_types: Vec<TypeOid> = ctx
+        .col_types
+        .iter()
+        .copied()
+        .chain(from_columns.iter().map(|c| c.type_oid))
+        .collect();
+    let frame_enums: Vec<Option<&[String]>> = ctx
+        .col_enums
+        .iter()
+        .copied()
+        .chain(super::helpers::column_enum_orders(&from_columns, ctx.enums))
+        .collect();
+    let frame = RowFrame {
+        names: &frame_names,
+        types: &frame_types,
+        enums: &frame_enums,
+        identity: ScopeIdentity::Relations(&refs),
+    };
 
     let mut updated = Vec::new();
     let mut matched_from_rows = Vec::new();
@@ -1258,7 +1322,18 @@ fn collect_updated_from<S: Storage>(
             let matched = match ctx.filter {
                 None => true,
                 Some(f) => predicate_holds(
-                    &eval_expr_join(f, &col_map, &combined, env)?,
+                    &eval_expr_subquery_with(
+                        f,
+                        &col_map,
+                        frame.names,
+                        frame.types,
+                        frame.enums,
+                        frame.identity,
+                        &combined,
+                        &*schema,
+                        storage,
+                        env,
+                    )?,
                     BoolContext::Where,
                 )?,
             };
@@ -1268,7 +1343,7 @@ fn collect_updated_from<S: Storage>(
             }
         }
         if let Some(combined) = chosen {
-            let mut combined = assign_row(ctx, &col_map, &combined, schema, env)?;
+            let mut combined = assign_row(ctx, &col_map, &frame, &combined, schema, storage, env)?;
             // Keep only the target portion as the new row; the source portion is the
             // `RETURNING` namespace's other half and is kept beside it, not in it —
             // everything downstream of the collect pass (the foreign-key queue, the
@@ -1361,15 +1436,18 @@ struct DeletePlan {
 /// `DELETE n` tag and `RETURNING` report only the directly-matched rows, matching
 /// Postgres (cascaded rows aren't counted).
 ///
-/// **There is no `alias` parameter because the parser has no `DELETE FROM t [AS] x`**
-/// (`42601` here; 18.6 accepts it). That is why passing `table` as the scope identity to
-/// `scan_matching_rows` is right today and would become wrong the moment the parser gains
-/// the alias: Postgres's `eref` is the alias when one is written, and the alias **hides**
-/// the table name — the same rule `execute_update` spells as `alias.unwrap_or(table)`.
+/// `alias` is the target's alias when one is written: Postgres's `eref`, which **hides**
+/// the table name, so the `WHERE` and `RETURNING` resolve against `alias.unwrap_or(table)`
+/// as `execute_update`'s do.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the target's name, alias, filter, probe and RETURNING list, plus the storage/schema/env context, threaded individually as across the executor"
+)]
 pub fn execute_delete<S: Storage>(
     schema: &Schema,
     storage: &mut S,
     table: &str,
+    alias: Option<&str>,
     filter: Option<&Expr>,
     target_probe: Option<&Plan>,
     returning: &[Expr],
@@ -1382,11 +1460,12 @@ pub fn execute_delete<S: Storage>(
 
     // Find the directly-matched rows (the statement's own targets). Reads only —
     // the mutation phase is below, after the targets are collected.
+    let effective = alias.unwrap_or(table);
     let matching_rows = scan_matching_rows(
         &*storage,
         table,
         &col_names,
-        Some(table),
+        Some(effective),
         filter,
         target_probe,
         schema,
@@ -1430,7 +1509,7 @@ pub fn execute_delete<S: Storage>(
     // RETURNING / command tag count only the directly-matched rows.
     finish_returning(
         &deleted_rows,
-        &[(table, &table_column_descs(table_def))],
+        &[(effective, &table_column_descs(table_def))],
         returning,
         schema,
         storage,

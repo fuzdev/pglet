@@ -16,7 +16,7 @@ use super::coercion::{
     AssignmentSource, ColumnScope, assignment_source_type, check_assignment, check_boolean_clause,
     coerce_to_type, column_type_map_for, resolve_expr_types_gated, resolve_expr_types_no_columns,
 };
-use super::correlation::resolve_correlated_subplans;
+use super::correlation::{refuse_write_level_aggregates, resolve_correlated_subplans};
 use super::expr::{BoolContext, Expr, Literal};
 use super::legality::assignment_legality;
 use super::plan::{
@@ -182,6 +182,7 @@ pub fn lower_insert(
     // could sit inside — so its chain is complete and the nested levels' gates may close.
     if lower {
         resolve_correlated_subplans(&mut plan, schema, true)?;
+        refuse_write_level_aggregates(&plan, schema)?;
         // The `ON CONFLICT DO UPDATE SET` list is a set, and 18.6 says so from the
         // **rewriter**: `RewriteQuery` hands `onConflictSet` to the same
         // `rewriteTargetListIU` an `UPDATE`'s target list goes through, unconditionally
@@ -1747,6 +1748,7 @@ pub fn lower_update(
     // A DML statement is always its own top level — there is no expression subquery it
     // could sit inside — so its chain is complete and the nested levels' gates may close.
     resolve_correlated_subplans(&mut plan, schema, true)?;
+    refuse_write_level_aggregates(&plan, schema)?;
     // The target probe is chosen from the `WHERE` as it will execute, after the re-walk.
     // An `UPDATE … FROM` collects through its join and takes none.
     if let Plan::Update {
@@ -2053,6 +2055,7 @@ fn returning_wildcard(e: &Expr) -> Option<ReturningWildcard<'_>> {
 /// plan time (see [`resolve_expr_types_gated`]).
 pub fn lower_delete(
     table: String,
+    alias: Option<String>,
     filter: Option<Expr>,
     returning: Vec<Expr>,
     schema: &Schema,
@@ -2060,23 +2063,22 @@ pub fn lower_delete(
     if !lowers_clauses(schema, &table) {
         return Ok(Plan::Delete {
             table,
+            alias,
             filter,
             target_probe: None,
             returning,
         });
     }
     let column_types = column_type_map_for(schema, &table);
-    // The target table's own name is the qualifier, because pglet's parser accepts no
-    // DELETE alias — not because Postgres has none. `DELETE FROM t AS d … RETURNING
-    // d.a` (and the bare `DELETE FROM t d` spelling) both answer on 18.6 and are
-    // `42601` here, a pre-existing parser gap; closing it means revisiting
-    // `lower_returning`, whose namespace is the target's *effective* name.
+    // The qualifier is the target's effective name: its alias when one is written, which
+    // hides the table's own name (`DELETE FROM t AS d WHERE t.a = 1` is `42P01`).
+    let effective = alias.clone().unwrap_or_else(|| table.clone());
     // The target alone is the whole namespace a `WHERE` here may name — there is no
     // `USING` clause in this parser and no enclosing level — so the scope closes and a
     // reference binding to nothing is an error at plan time. Without that the verdict was
     // row-count-dependent: `DELETE FROM t WHERE zzz.c = 1` over an **empty** table matched
     // nothing, evaluated nothing, and reported `DELETE 0` where 18.6 raises `42P01`.
-    let mut scope = ColumnScope::single(table.clone(), column_types);
+    let mut scope = ColumnScope::single(effective.clone(), column_types);
     if let Some(def) = schema.get_table(&table) {
         scope.mark_stored(def);
     }
@@ -2097,12 +2099,13 @@ pub fn lower_delete(
     // `lower_returning`, which is not `UPDATE`-specific).
     let returning = lower_returning(
         returning,
-        &returning_relations(&table, &table, None, schema),
+        &returning_relations(&table, &effective, None, schema),
         schema,
     )?;
 
     let mut plan = Plan::Delete {
         table,
+        alias,
         filter,
         target_probe: None,
         returning,
@@ -2112,15 +2115,17 @@ pub fn lower_delete(
     // A DML statement is always its own top level — there is no expression subquery it
     // could sit inside — so its chain is complete and the nested levels' gates may close.
     resolve_correlated_subplans(&mut plan, schema, true)?;
+    refuse_write_level_aggregates(&plan, schema)?;
     // As in `lower_update`, from the `WHERE` as it will execute.
     if let Plan::Delete {
         table,
+        alias,
         filter: Some(filter),
         target_probe,
         ..
     } = &mut plan
     {
-        *target_probe = dml_target_probe(table, None, filter, schema);
+        *target_probe = dml_target_probe(table, alias.as_deref(), filter, schema);
     }
     Ok(plan)
 }

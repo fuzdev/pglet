@@ -9,17 +9,17 @@
 
 rust.passed = 2515
 rust.failed = 0
-fixtures.passed = 5460
+fixtures.passed = 5491
 fixtures.failed = 0
 fixtures.skipped = 38
-fixtures.declared_text = 2288
-fixtures.declared_extended = 2617
+fixtures.declared_text = 2302
+fixtures.declared_extended = 2631
 fixtures.divergent = 0
-fixtures_profile_lock.passed = 792
+fixtures_profile_lock.passed = 804
 fixtures_profile_lock.failed = 0
 fixtures_profile_lock.skipped = 0
-fixtures_profile_lock.declared_text = 322
-fixtures_profile_lock.declared_extended = 401
+fixtures_profile_lock.declared_text = 327
+fixtures_profile_lock.declared_extended = 406
 fixtures_profile_lock.divergent = 0
 dump.passed = 1
 dump.failed = 0

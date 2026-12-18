@@ -21,7 +21,9 @@ mod common_type;
 // Re-resolution of a nested query level's expressions against the enclosing
 // query's relations (`Expr::Subquery`/`Exists`/`InSubquery` sub-plans).
 mod correlation;
-pub use correlation::{resolve_correlated_subplans, resolve_lateral_join};
+pub use correlation::{
+    refuse_write_level_aggregates, resolve_correlated_subplans, resolve_lateral_join,
+};
 mod ddl;
 mod dml;
 mod expr;
@@ -97,6 +99,8 @@ pub(crate) use expr::{
     SetQuantifier, build_call, refuse_from_unnest_quantifier, refuse_window_arguments,
     transform_call_args,
 };
+#[cfg(feature = "index_acceleration")]
+pub(crate) use query::lowering_a_write;
 pub(crate) use query::{
     SelectParts, SetOpTyping, WriteStatementGuard, build_set_op, contains_aggregate,
     contains_unnest, contains_window, lower_select, plan_no_from_distinct_on,

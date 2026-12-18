@@ -4445,7 +4445,10 @@ std::thread_local! {
 /// takes one for each `INSERT`, `UPDATE` and `DELETE`, so everything lowered inside it
 /// — its `WHERE`'s subqueries, an `INSERT … SELECT` source, a `RETURNING` subquery, and a
 /// write inside a `WITH` — knows a probe there decides what is written
-/// ([`plan_filter_or_index_scan`]).
+/// ([`plan_filter_or_index_scan`]). A statement that opens with `WITH` and writes is parsed
+/// again under one, since its read-only entries and a `SELECT` body over a modifying entry
+/// are lowered outside the write's own guard and decide what it writes just the same
+/// (`parser`'s `parse_statement`).
 pub struct WriteStatementGuard(());
 
 impl WriteStatementGuard {
@@ -4464,7 +4467,7 @@ impl Drop for WriteStatementGuard {
 
 /// Whether the current thread is lowering a write statement ([`WriteStatementGuard`]).
 #[cfg(feature = "index_acceleration")]
-pub(super) fn lowering_a_write() -> bool {
+pub fn lowering_a_write() -> bool {
     WRITE_STATEMENTS.with(|n| n.get() > 0)
 }
 

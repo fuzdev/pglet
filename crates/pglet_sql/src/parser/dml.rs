@@ -206,6 +206,9 @@ impl Parser<'_> {
         self.ts.expect_kw(Keyword::From)?;
         let table = self.parse_only_relation_name()?;
         self.touched_tables.push(table.clone());
+        // An optional target alias (`DELETE FROM t AS d` / `DELETE FROM t d`); `WHERE`,
+        // `USING` and `RETURNING` are reserved, so an unaliased statement parses none.
+        let alias = self.parse_table_alias()?;
 
         let filter = if self.ts.eat_kw(Keyword::Where)? {
             Some(self.parse_expr_bp(0)?)
@@ -218,7 +221,7 @@ impl Parser<'_> {
             Vec::new()
         };
 
-        lower_delete(table, filter, returning, self.schema)
+        lower_delete(table, alias, filter, returning, self.schema)
     }
 
     /// Parse a (possibly schema-qualified) object name, reduced to a single table

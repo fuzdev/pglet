@@ -173,8 +173,16 @@ a subquery in its `WHERE` or `RETURNING`, an `INSERT … SELECT` source, a write
 fails>)` deleted every row of `t` where 18.7 and the stripped build refuse. So while the
 parser holds a write statement (`planner::query`'s `WriteStatementGuard`), an equality or
 range probe is taken only where its residual passes `dml_residual_is_certain`, a GIN
-probe never, and a correlated probe (§ A probe keyed by an enclosing row) the same.
-Reads keep every probe. Fixtures: `dml_probe/subquery_*.sql`.
+probe never, and a correlated probe (§ A probe keyed by an enclosing row) the same. A
+statement that opens with `WITH` and writes, in its body or an entry, is parsed again
+under the guard: its read-only entries are lowered before the write that reads them, and
+a `SELECT` body after a modifying entry decides whether the write commits. Reads keep
+every probe. Fixtures: `dml_probe/subquery_*.sql` and `dml_probe/with_*.sql`.
+
+The price is 18.7's cost order: it evaluates an index condition before a costlier
+conjunct (`EDGES.md`'s *Cost order* residual), so a write's subquery whose residual fails
+on a row its index condition rules out is refused here (`22012`) where 18.7 answers. A
+write's own `WHERE` already was. Loud, where the probe it replaces was silent.
 
 **A parameter is the only part of the residual checked at execution time**, so the
 executor checks it before probing (`executor::query`'s `probe_dml_targets`). Every

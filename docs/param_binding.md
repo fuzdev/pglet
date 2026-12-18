@@ -221,7 +221,9 @@ covers the rollback of a block that ran only DML, except in a block the host's
 `Database::schema_mut` reached, whose rollbacks do move it. `Database::schema_mut` can
 change anything, or replace the catalog, without moving the generation forward, so it
 empties the cache, as `Database::set_stack_budget` does. A `Database::fork` starts empty.
-Any other input the parser or the inference starts reading must become a stamp field or
+One input needs no field: whether the parser is inside a write statement
+(`planner::query`'s `WriteStatementGuard`), which narrows the index probes it plans, is
+read off the text alone and is never held at a top-level parse. Any other input the parser or the inference starts reading must become a stamp field or
 empty the cache when it changes. If it does neither, a held plan answers for a catalog or
 a setting it wasn't planned under, and no error says so.
 

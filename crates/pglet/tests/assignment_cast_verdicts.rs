@@ -76,10 +76,9 @@ fn the_identity_guard_is_loud_over_a_missing_per_row_clause_relation() {
 /// keeps pglet's own execution-time verdict instead of a plan-time `42804` about the
 /// wrong thing.
 ///
-/// 18.6 answers `42P01` to all three statements below and pglet answers none of them,
-/// which is why no fixture can hold this rule in either direction — but the rule is
-/// still a choice between two pglet answers, and deleting the `Opaque` arm changes
-/// `0A000` to `42804` here. That is what this asserts.
+/// 18.6 answers `42P01` to all three statements below. pglet answers it to the first, from
+/// the subquery's execution; deleting the `Opaque` arm changes that to `42804`, which is
+/// what this asserts. The `INSERT … VALUES` spelling is still `EDGES.md` row 89's `0A000`.
 ///
 /// The zero-row spelling is the one that shows what the rule cannot fix: pglet reports
 /// success, because a scalar subquery in a `SET` right-hand side is only evaluated
@@ -93,7 +92,7 @@ fn a_missing_relation_in_a_set_subquery_keeps_the_execution_verdict() {
         .expect("seeds");
     assert_eq!(
         state(&mut db, "UPDATE sqt SET b = (SELECT n FROM sq_nosuch)"),
-        Some("0A000"),
+        Some("42P01"),
         "gating an Opaque source answers 42804 about types nothing in the statement has",
     );
     assert_eq!(

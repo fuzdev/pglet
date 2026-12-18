@@ -102,13 +102,18 @@ fn a_parameter_beside_the_sub_plan_takes_the_enclosing_columns_type() {
 /// The `UPDATE`'s assignment gate runs at the statement's own lowering, ahead of its
 /// correlated re-run, and reads the sub-plan's descriptor there — the record the
 /// judgement of the nested level wrote on its copy, which shares it. Unshared, the gate
-/// read `text` and refused `42804`; what is left is `EDGES.md` row 89's missing evaluation
-/// context, `0A000`, where 18.6 answers `10`, `20`.
+/// read `text` and refused `42804`; shared, the statement answers `10`, `20`, as 18.6 does.
 #[test]
 fn the_assignment_gate_reads_the_record_ahead_of_the_re_run() {
     let mut db = database();
-    let err = db
+    let result = db
         .execute("UPDATE p SET a = (SELECT p.b FROM q) RETURNING a")
-        .unwrap_err();
-    assert_eq!(err.sqlstate(), "0A000", "{err}");
+        .expect("answers");
+    assert_eq!(
+        result[0].rows,
+        [
+            [pglet_sql::types::Value::Int4(10)],
+            [pglet_sql::types::Value::Int4(20)]
+        ]
+    );
 }

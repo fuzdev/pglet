@@ -23,7 +23,7 @@ seem to disagree, the record wins.
 | Feature | Status | Note |
 |---|---|---|
 | [SELECT/INSERT/UPDATE/DELETE, WHERE, ORDER/LIMIT/OFFSET](#selectinsertupdatedelete-where-orderlimitoffset) | ⚠️ | The core statements and clauses; `ORDER BY` may name a column the select list leaves out, and `OFFSET` works without `LIMIT`; `FETCH FIRST` is `42601`. |
-| [`UPDATE … [alias] SET … FROM other [a] WHERE …`](#update--alias-set--from-other-a-where-) | ⚠️ | Joins a source into an `UPDATE`; `SET`, `WHERE` and `RETURNING` resolve over target and source together. `DELETE … USING` is `42601`, as are an alias on a `DELETE`'s target (`DELETE FROM t AS x`) and `DELETE FROM ONLY t`. |
+| [`UPDATE … [alias] SET … FROM other [a] WHERE …`](#update--alias-set--from-other-a-where-) | ⚠️ | Joins a source into an `UPDATE`; `SET`, `WHERE` and `RETURNING` resolve over target and source together. A `DELETE`'s target takes an alias too (`DELETE FROM t AS x`); `DELETE … USING` is `42601`. |
 | [TRUNCATE](#truncate) | ✅ | Several tables, `CASCADE`, `RESTART` / `CONTINUE IDENTITY`; the tail clauses are accepted in either order, where PostgreSQL requires one order. |
 | [`DROP SCHEMA` / `CREATE SCHEMA`](#drop-schema--create-schema) | ⚠️ | Only `public` is modelled: `DROP SCHEMA public CASCADE; CREATE SCHEMA public` resets the catalog, and another schema name is refused. |
 | [`DROP TABLE` / `DROP INDEX` dependencies](#drop-table--drop-index-dependencies) | ⚠️ | Foreign-key and owned-sequence dependents block (`2BP01`) or cascade as in PostgreSQL; a declared `PRIMARY KEY` / `UNIQUE` can't be removed short of `DROP TABLE`. |
@@ -844,9 +844,13 @@ list is compared at one type, and `tests/fixtures/in_list/`.
 Correlated subqueries are supported (outer-scope names resolve at eval time via `EvalEnv`,
 with alias-aware scoping), and the spine's correlated EXISTS queries run end to end.
 `IN (SELECT …)` works in a `DELETE`/`UPDATE` `WHERE` too, as in the spine's
-subquery-keyed eviction `DELETE … WHERE id IN (SELECT id … ORDER BY … OFFSET $n)`.
-**Absent (fail loudly):** `= ANY (SELECT …)` / `ALL (SELECT …)` (`42601`), and a `WITH …`
-or `VALUES …` body as a scalar or `IN` subquery (`0A000`).
+subquery-keyed eviction `DELETE … WHERE id IN (SELECT id … ORDER BY … OFFSET $n)`, and an
+`UPDATE`'s `SET` takes any subquery, correlated with the target row or not, reading the
+statement's snapshot (`SET a = (SELECT sum(a) FROM t)` gives every row the old sum).
+**Absent (fail loudly):** `= ANY (SELECT …)` / `ALL (SELECT …)` (`42601`), a `WITH …`
+or `VALUES …` body as a scalar or `IN` subquery, and a subquery in an `INSERT`'s
+`VALUES`, an `ON CONFLICT DO UPDATE` or a grouping query's expressions (`0A000`,
+`EDGES.md` row 89).
 
 ### CTEs (WITH)
 

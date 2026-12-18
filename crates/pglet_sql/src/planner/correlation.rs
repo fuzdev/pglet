@@ -154,7 +154,11 @@ fn resolve_lateral_items(
             lateral: true,
             ..
         } => {
-            refuse_outer_level_aggregates(subquery, schema)?;
+            refuse_outer_level_aggregates(
+                subquery,
+                schema,
+                "FROM clause of their own query level",
+            )?;
             resolve_level(subquery, lateral_outer, schema, false)
         }
         Plan::Join { left, right, .. } => {
@@ -185,17 +189,24 @@ fn resolve_lateral_items(
 /// A set operation's arms are each a query level of their own, each judged with its own
 /// scope; the set operation's trailing `ORDER BY` / `LIMIT` over them names only its
 /// output columns.
-fn refuse_outer_level_aggregates(subquery: &Plan, schema: &Schema) -> Result<()> {
+///
+/// `context` is where 18.7 says the aggregate is not allowed: the clause of the level the
+/// aggregate's columns name ([`refuse_write_level_aggregates`]).
+fn refuse_outer_level_aggregates(
+    subquery: &Plan,
+    schema: &Schema,
+    context: &'static str,
+) -> Result<()> {
     crate::depth::check_stack()?;
     match subquery {
         Plan::SetOp { left, right, .. } => {
-            refuse_outer_level_aggregates(left, schema)?;
-            return refuse_outer_level_aggregates(right, schema);
+            refuse_outer_level_aggregates(left, schema, context)?;
+            return refuse_outer_level_aggregates(right, schema, context);
         }
         Plan::Sort { input, .. } | Plan::Limit { input, .. }
             if matches!(set_op_beneath(input), Some(Plan::SetOp { .. })) =>
         {
-            return refuse_outer_level_aggregates(input, schema);
+            return refuse_outer_level_aggregates(input, schema, context);
         }
         _ => {}
     }
@@ -206,12 +217,69 @@ fn refuse_outer_level_aggregates(subquery: &Plan, schema: &Schema) -> Result<()>
         let mut columns = Vec::new();
         column_references(aggregate, &mut columns);
         if !columns.is_empty() && !columns.iter().any(|(q, n)| own.may_own(*q, n)) {
-            return Err(crate::Error::AggregateNotAllowed {
-                context: "FROM clause of their own query level",
-            });
+            return Err(crate::Error::AggregateNotAllowed { context });
         }
     }
     Ok(())
+}
+
+/// Refuse an aggregate in a subquery of a write's clause whose arguments name columns,
+/// none of them the subquery's own: 18.7's `42803`.
+///
+/// Its level is the write's, where 18.7 refuses it (`aggregate functions are not allowed in
+/// WHERE`, `… in UPDATE` for a `SET` right-hand side, `… in RETURNING`). pglet has no
+/// outer-level aggregates (`EDGES.md`
+/// row 303) and evaluated it inside the subquery, once per target row — so `UPDATE t SET b
+/// = 1 WHERE a = (SELECT max(t.a) FROM g)` updated every row. The clauses are judged in
+/// the order 18.6 transforms them (`transformUpdateStmt`: `WHERE`, `RETURNING`, then the
+/// `SET` list). Only the clause's own subqueries are judged: an aggregate two levels down
+/// naming only the write's columns is still row 303's.
+pub fn refuse_write_level_aggregates(plan: &Plan, schema: &Schema) -> Result<()> {
+    let clauses: [(&'static str, Vec<&Expr>); 3] = match plan {
+        Plan::Update {
+            filter,
+            returning,
+            assignments,
+            ..
+        } => [
+            ("WHERE", filter.iter().collect()),
+            ("RETURNING", returning.iter().collect()),
+            ("UPDATE", assignments.iter().map(|(_, e)| e).collect()),
+        ],
+        Plan::Delete {
+            filter, returning, ..
+        } => [
+            ("WHERE", filter.iter().collect()),
+            ("RETURNING", returning.iter().collect()),
+            ("", Vec::new()),
+        ],
+        Plan::Insert { returning, .. } => [
+            ("RETURNING", returning.iter().collect()),
+            ("", Vec::new()),
+            ("", Vec::new()),
+        ],
+        _ => return Ok(()),
+    };
+    for (context, exprs) in clauses {
+        let mut subplans = Vec::new();
+        for e in exprs {
+            clause_subplans(e, &mut subplans);
+        }
+        for subplan in subplans {
+            refuse_outer_level_aggregates(subplan, schema, context)?;
+        }
+    }
+    Ok(())
+}
+
+/// The sub-plans `expr` holds directly, not looking inside one.
+fn clause_subplans<'e>(expr: &'e Expr, out: &mut Vec<&'e Plan>) {
+    if let Expr::Subquery { plan } | Expr::Exists { plan, .. } | Expr::InSubquery { plan, .. } =
+        expr
+    {
+        out.push(plan);
+    }
+    expr.for_each_child(|child| clause_subplans(child, out));
 }
 
 /// The set operation under a set-operation query's trailing `ORDER BY` / `LIMIT`
@@ -1671,7 +1739,9 @@ fn push_level_relations(scope: &mut ColumnScope, plan: &Plan, schema: &Schema) {
                 push_level_relations(scope, source, schema);
             }
         }
-        Plan::Delete { table, .. } => push_target_relation(scope, table, None, schema),
+        Plan::Delete { table, alias, .. } => {
+            push_target_relation(scope, table, alias.as_deref(), schema);
+        }
         // Every other node is a statement, not a query level a column reference can
         // resolve against. Reaching one means this walker's model of the plan shape is
         // wrong, so register an opaque relation rather than silently claiming the level

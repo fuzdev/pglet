@@ -16,6 +16,13 @@ released version under a fresh `## Unreleased` declaring a patch.
   every other `ALTER INDEX` operation is `0A000`
 - feat: `ALTER TABLE … RENAME CONSTRAINT` (was `0A000`) for a `CHECK`, `FOREIGN KEY`,
   `PRIMARY KEY` or `UNIQUE`, the last two renaming their index; a `NOT NULL` stays `0A000`
+- fix: a `DELETE`'s target takes an alias, `AS` or bare (`DELETE FROM t AS d WHERE d.k = 1
+  RETURNING d.*`, was `42601`), which hides the table's own name as `UPDATE`'s does
+- feat: a subquery in an `UPDATE`'s `SET` (`SET b = (SELECT max(v) FROM g WHERE g.k = t.id)`)
+  and in an `UPDATE … FROM`'s `WHERE` (was `0A000`), reading the statement's snapshot
+- fix: an aggregate in a write's subquery whose arguments name only the write's columns is
+  `42803`, as on 18.7 (`UPDATE t SET b = 1 WHERE a = (SELECT max(t.a) FROM g)` updated
+  every row, and the `DELETE` deleted every row)
 - perf: the plan cache holds a statement text up to 16 KiB (was 4 KiB), so a long query a
   suite repeats is parsed once per database
 - perf: a subquery's equality on an enclosing query's column probes the subquery's index
@@ -24,7 +31,8 @@ released version under a fresh `## Unreleased` declaring a patch.
 - fix: inside a write, an index probe in a subquery (or an `INSERT … SELECT` source) is
   taken only where the conditions it leaves can't fail, as the write's own target probe
   already was: `DELETE … WHERE NOT EXISTS (SELECT … WHERE <a failing leaf>)` deleted rows
-  where 18.7 refuses
+  where 18.7 refuses; a `WITH` that writes holds its read-only entries and its `SELECT`
+  body to the same rule
 
 ## 0.3.0
 

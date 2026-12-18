@@ -1077,6 +1077,7 @@ impl Inference {
             }
             Plan::Delete {
                 table: t,
+                alias,
                 filter,
                 // See `Plan::Update`'s arm: the `filter` walk types the probe's key.
                 target_probe: _,
@@ -1091,7 +1092,7 @@ impl Inference {
                 self.walk_returning(
                     returning,
                     t,
-                    || returning_relations(t, t, None, schema),
+                    || returning_relations(t, alias.as_deref().unwrap_or(t), None, schema),
                     schema,
                 );
             }

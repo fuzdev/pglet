@@ -1687,6 +1687,10 @@ pub enum Plan {
     /// Delete rows from a table.
     Delete {
         table: String,
+        /// The target's alias (`DELETE FROM t AS d`), which then **hides** the table
+        /// name: the name a qualified reference spells is `alias.unwrap_or(table)`, as in
+        /// [`Plan::Update`].
+        alias: Option<String>,
         filter: Option<Expr>,
         /// The index probe the target rows are collected through, when lowering found
         /// one (`planner::query`'s `dml_target_probe`): an equality [`Plan::IndexScan`]
@@ -3480,17 +3484,29 @@ impl Plan {
             | Self::Empty => (ResultShape::NoResultSet, RelationColumns::none()),
 
             // DML with RETURNING. The namespace is `returning_relations` — the target
-            // relation under its effective name plus its `FROM` sources. UPDATE is the
-            // only one of the three that can carry an alias, and the only one whose
-            // grammar has a `FROM` (an `INSERT … SELECT`'s source is **not** in
-            // Postgres's `RETURNING` namespace; `DELETE … USING` is a parser gap).
+            // relation under its effective name (its alias when an UPDATE or DELETE
+            // writes one) plus an UPDATE's `FROM` source (an `INSERT … SELECT`'s source
+            // is **not** in Postgres's `RETURNING` namespace; `DELETE … USING` is a
+            // parser gap).
             Self::Insert {
-                table, returning, ..
-            }
-            | Self::Delete {
                 table, returning, ..
             } => (
                 Self::returning_result_shape(table, table, None, returning, schema),
+                RelationColumns::none(),
+            ),
+            Self::Delete {
+                table,
+                alias,
+                returning,
+                ..
+            } => (
+                Self::returning_result_shape(
+                    table,
+                    alias.as_deref().unwrap_or(table),
+                    None,
+                    returning,
+                    schema,
+                ),
                 RelationColumns::none(),
             ),
             Self::Update {

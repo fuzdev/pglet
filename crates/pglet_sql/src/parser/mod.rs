@@ -1090,6 +1090,21 @@ fn raw_parse_failure(source: &str) -> Option<RawParseFailure> {
     }
 }
 
+/// Whether `plan` writes rows: an `INSERT`, `UPDATE` or `DELETE`, or a `WITH` holding one
+/// as its body or as a data-modifying entry ([`Parser::parse_statement`]).
+#[cfg(feature = "index_acceleration")]
+fn writes_rows(plan: &Plan) -> bool {
+    match plan {
+        Plan::Insert { .. } | Plan::Update { .. } | Plan::Delete { .. } => true,
+        Plan::With { ctes, body } => {
+            ctes.iter()
+                .any(|cte| matches!(cte.body, crate::planner::CteBody::Modifying { .. }))
+                || writes_rows(body)
+        }
+        _ => false,
+    }
+}
+
 impl Parser<'_> {
     /// Record `error` as one 18.6 raises **before parse analysis**, and hand it back to
     /// be raised. A call site vouches for two things: that 18.6 raises this error from its
@@ -1374,6 +1389,39 @@ impl Parser<'_> {
     /// wrapped in a [`Plan::With`] that materializes those CTEs once before executing it.
     fn parse_statement(&mut self) -> Result<Plan> {
         self.statement_serial += 1;
+        #[cfg(feature = "index_acceleration")]
+        if self.ts.at_kw(Keyword::With) && !crate::planner::lowering_a_write() {
+            // Every probe a write's statement plans keeps only a residual that cannot fail
+            // (`planner::query`'s `probe_residual_admitted`), and each `INSERT`, `UPDATE` and
+            // `DELETE` holds the guard that says so while it parses. A `WITH` lowers its
+            // read-only entries before the write that reads them, and a `SELECT` body after
+            // a modifying entry, outside that guard; both decide what the statement writes
+            // — `WITH r AS (SELECT … WHERE <fails> AND k = -1) DELETE FROM t WHERE NOT
+            // EXISTS (SELECT 1 FROM r)` deleted every row, and a `SELECT` over a failing
+            // leaf after `WITH d AS (DELETE …)` committed the delete, where 18.7 refuses
+            // both. Such a statement is parsed again under the guard; a read pays one parse.
+            let start = self.ts.checkpoint();
+            let plan = self.parse_statement_passes()?;
+            if !writes_rows(&plan) {
+                return Ok(plan);
+            }
+            drop(plan);
+            self.ts.restore(start);
+            self.before_analysis_errors.clear();
+            self.saw_locking_clause = false;
+            self.lock_wait_policy_refusal = None;
+            self.lock_wait = None;
+            self.analysis_refusal = None;
+            self.depth_refusal = None;
+            let _write = crate::planner::WriteStatementGuard::enter();
+            return self.parse_statement_passes();
+        }
+        self.parse_statement_passes()
+    }
+
+    /// [`Self::parse_statement`]'s parse: one pass, or two where a set operation built a
+    /// column pending an enclosing level.
+    fn parse_statement_passes(&mut self) -> Result<Plan> {
         let start = self.ts.checkpoint();
         self.set_ops_built = 0;
         self.set_op_records.clear();
