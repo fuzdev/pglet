@@ -701,7 +701,8 @@ fn walk_level(
 /// `Filter(Scan)` is taken: one that already probes keeps its probe.
 ///
 /// What a probe changes is which rows reach the residual, the trade every index probe
-/// makes (`docs/indexes.md` § The starved-leaf exception).
+/// makes (`docs/indexes.md` § The starved-leaf exception); inside a write the residual
+/// must be unable to fail (`super::query`'s `probe_residual_admitted`).
 #[cfg(feature = "index_acceleration")]
 fn lift_correlated_probe(plan: &mut Plan, here: &ColumnScope, schema: &Schema) {
     let Plan::Filter { input, predicate } = plan else {
@@ -721,6 +722,9 @@ fn lift_correlated_probe(plan: &mut Plan, here: &ColumnScope, schema: &Schema) {
     else {
         return;
     };
+    if !super::query::probe_residual_admitted(residual.as_ref(), table, alias.as_deref(), schema) {
+        return;
+    }
     let scan = Plan::IndexScan {
         table: table.clone(),
         alias: alias.clone(),

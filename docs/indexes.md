@@ -119,7 +119,9 @@ and gets the exact-or-decline rule above like a `$N` does. A bare column can't f
 evaluate; an expression over one can, and a probe evaluates its key once even over an
 empty table, so no other key is taken. A level its own planning already probed keeps
 that probe. Like every probe, it changes which rows reach the residual
-(§ The starved-leaf exception).
+(§ The starved-leaf exception), so a read's correlated foreign-key subquery is in that
+class too; inside a write it probes only over a residual that can't fail (§ Every probe
+inside a write).
 
 Fixtures: `index/correlated_probe_*.sql`; the plan shapes are asserted in
 `planner::tests`.
@@ -160,6 +162,19 @@ holding `1`, each giving the same result on both builds:
 
 The first, third and fourth are `dml_probe/*_ahead_of_probe_*.sql`. A probe that admitted
 their residual would return `UPDATE 0`, `UPDATE 0` and `UPDATE 1`.
+
+### Every probe inside a write
+
+The same rule holds for every probe a write's statement plans, not only its target's:
+a subquery in its `WHERE` or `RETURNING`, an `INSERT … SELECT` source, a write inside a
+`WITH`. There a skipped row's failing residual decides what is written, and with
+`NOT EXISTS` or `NOT IN` a row is written *because* its child was skipped:
+`DELETE FROM t WHERE NOT EXISTS (SELECT 1 FROM c WHERE c.k = t.id AND <a leaf that
+fails>)` deleted every row of `t` where 18.7 and the stripped build refuse. So while the
+parser holds a write statement (`planner::query`'s `WriteStatementGuard`), an equality or
+range probe is taken only where its residual passes `dml_residual_is_certain`, a GIN
+probe never, and a correlated probe (§ A probe keyed by an enclosing row) the same.
+Reads keep every probe. Fixtures: `dml_probe/subquery_*.sql`.
 
 **A parameter is the only part of the residual checked at execution time**, so the
 executor checks it before probing (`executor::query`'s `probe_dml_targets`). Every
@@ -708,7 +723,11 @@ disjunctive `WHERE a = -1 OR DEFAULT IS NULL` is also `42601` on both. And **a w
 takes no probe over such a leaf**.
 `UPDATE ti SET v = 'q' WHERE DEFAULT IS NULL AND a = -1` and the `DELETE` spelling are
 `42601` on both profiles, over the same index that makes the `SELECT` silent, because the
-residual a write's probe leaves must be unable to fail (§ A write's target rows).
+residual a write's probe leaves must be unable to fail (§ A write's target rows). That
+holds for every probe the write's statement plans, a subquery's included
+(§ Every probe inside a write). The one route a write can still reach is the ordered-scan
+early stop, whose leaf is in a projection: an `INSERT … SELECT` whose source is
+`ORDER BY` an indexed `NOT NULL` key with a `LIMIT` and projects such a leaf.
 
 So this is a measured build-profile counterexample over an ordinary `INT` key and a plain
 B-tree index, with no refused type anywhere. It's the **same mechanism**

@@ -21,6 +21,10 @@ released version under a fresh `## Unreleased` declaring a patch.
 - perf: a subquery's equality on an enclosing query's column probes the subquery's index
   (`EXISTS (SELECT 1 FROM g WHERE g.parent_id = p.id)`), where it scanned the table once
   per enclosing row
+- fix: inside a write, an index probe in a subquery (or an `INSERT … SELECT` source) is
+  taken only where the conditions it leaves can't fail, as the write's own target probe
+  already was: `DELETE … WHERE NOT EXISTS (SELECT … WHERE <a failing leaf>)` deleted rows
+  where 18.7 refuses
 
 ## 0.3.0
 

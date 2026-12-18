@@ -26,6 +26,7 @@ impl Parser<'_> {
     /// Parse an `INSERT` statement into a [`Plan::Insert`]. Depth-guarded (a row
     /// source may embed a SELECT / subqueries).
     pub(super) fn parse_insert(&mut self) -> Result<Plan> {
+        let _write = crate::planner::WriteStatementGuard::enter();
         self.enter()?;
         let result = self.parse_insert_inner();
         self.leave();
@@ -126,6 +127,7 @@ impl Parser<'_> {
     /// Parse an `UPDATE` statement into a [`Plan::Update`]. Depth-guarded (an
     /// assignment value or `WHERE` may embed subqueries).
     pub(super) fn parse_update(&mut self) -> Result<Plan> {
+        let _write = crate::planner::WriteStatementGuard::enter();
         self.enter()?;
         let result = self.parse_update_inner();
         self.leave();
@@ -192,6 +194,7 @@ impl Parser<'_> {
     /// Parse a `DELETE FROM` statement into a [`Plan::Delete`]. Depth-guarded (the
     /// `WHERE` may embed subqueries).
     pub(super) fn parse_delete(&mut self) -> Result<Plan> {
+        let _write = crate::planner::WriteStatementGuard::enter();
         self.enter()?;
         let result = self.parse_delete_inner();
         self.leave();

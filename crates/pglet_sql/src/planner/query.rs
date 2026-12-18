@@ -4434,6 +4434,58 @@ fn collect_nonbase_into(
     }
 }
 
+std::thread_local! {
+    /// How many write statements (`INSERT`, `UPDATE`, `DELETE`) the current thread is
+    /// lowering, the outermost included: a count, since a data-modifying `WITH` nests one
+    /// write in another. [`WriteStatementGuard`] holds it.
+    static WRITE_STATEMENTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Marks the current thread as lowering a write statement while it lives: the parser
+/// takes one for each `INSERT`, `UPDATE` and `DELETE`, so everything lowered inside it
+/// — its `WHERE`'s subqueries, an `INSERT … SELECT` source, a `RETURNING` subquery, and a
+/// write inside a `WITH` — knows a probe there decides what is written
+/// ([`plan_filter_or_index_scan`]).
+pub struct WriteStatementGuard(());
+
+impl WriteStatementGuard {
+    /// Enter a write statement until the guard drops.
+    pub fn enter() -> Self {
+        WRITE_STATEMENTS.with(|n| n.set(n.get().saturating_add(1)));
+        Self(())
+    }
+}
+
+impl Drop for WriteStatementGuard {
+    fn drop(&mut self) {
+        WRITE_STATEMENTS.with(|n| n.set(n.get().saturating_sub(1)));
+    }
+}
+
+/// Whether the current thread is lowering a write statement ([`WriteStatementGuard`]).
+#[cfg(feature = "index_acceleration")]
+pub(super) fn lowering_a_write() -> bool {
+    WRITE_STATEMENTS.with(|n| n.get() > 0)
+}
+
+/// Whether an index probe over `table` may leave `residual` to be evaluated over its rows
+/// alone. Anywhere but a write it may: which rows reach a residual is what every probe
+/// changes (`docs/indexes.md` § The starved-leaf exception). Inside a write, a residual
+/// that can fail on a row the probe skips decides what the statement writes —
+/// `DELETE … WHERE NOT EXISTS (SELECT 1 FROM c WHERE c.k = p.id AND <fails>)` deleted
+/// where the scan refuses — so the residual must be one
+/// [`dml_residual_is_certain`] admits, the rule a write's own target probe keeps.
+#[cfg(feature = "index_acceleration")]
+pub(super) fn probe_residual_admitted(
+    residual: Option<&Expr>,
+    table: &str,
+    alias: Option<&str>,
+    schema: &Schema,
+) -> bool {
+    !lowering_a_write()
+        || residual.is_none_or(|rest| dml_residual_is_certain(rest, table, alias, schema))
+}
+
 /// Build the WHERE-clause node, using an index probe when one applies.
 ///
 /// `input` is the FROM plan; for index eligibility it must be a single
@@ -4467,6 +4519,7 @@ fn plan_filter_or_index_scan(
         // 1. Equality probe — the most selective, so tried first.
         if let Some((index_oid, key_column, key_value, column_first, residual)) =
             find_index_equality(&predicate, table, alias.as_deref(), schema)
+            && probe_residual_admitted(residual.as_ref(), table, alias.as_deref(), schema)
         {
             let scan = Plan::IndexScan {
                 table: table.clone(),
@@ -4481,6 +4534,7 @@ fn plan_filter_or_index_scan(
         // 2. Range probe — bounded scan over a single-column index.
         if let Some((index_oid, key_column, lower, upper, residual)) =
             find_index_range(&predicate, table, alias.as_deref(), schema)
+            && probe_residual_admitted(residual.as_ref(), table, alias.as_deref(), schema)
         {
             let scan = Plan::IndexRangeScan {
                 table: table.clone(),
@@ -4498,9 +4552,12 @@ fn plan_filter_or_index_scan(
         }
         // 3. GIN containment probe — `col @> <const>` on a GIN index, either a
         //    single top-level conjunct or an OR-union of same-column probes
-        //    (with optional scan-independent guards).
-        if let Some((index_oid, key_column, probes, guards)) =
-            find_index_containment(&predicate, table, alias.as_deref(), schema)
+        //    (with optional scan-independent guards). Not inside a write: the scan
+        //    rechecks the whole predicate over its candidates only, and a predicate
+        //    holding `@>` is never one `dml_residual_is_certain` admits.
+        if !lowering_a_write()
+            && let Some((index_oid, key_column, probes, guards)) =
+                find_index_containment(&predicate, table, alias.as_deref(), schema)
         {
             let scan = Plan::GinScan {
                 table: table.clone(),

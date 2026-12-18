@@ -3372,3 +3372,51 @@ fn a_nested_level_keeps_its_scan_where_no_enclosing_column_keys_an_index() {
         );
     }
 }
+
+/// Inside a write, a nested level's probe leaves only a residual that cannot fail on a
+/// row it skips (`planner::query`'s `probe_residual_admitted`): a probe there decides
+/// what is written. The same subquery in a read keeps its probe.
+#[cfg(feature = "index_acceleration")]
+#[test]
+fn a_write_s_subquery_probes_only_over_a_residual_that_cannot_fail() {
+    let schema = schema_with_correlated_child();
+    let delete_source = |sql: &str| {
+        let Plan::Delete {
+            filter: Some(Expr::Exists { plan, .. }),
+            ..
+        } = plan_select(&schema, sql)
+        else {
+            panic!("{sql}: expected a DELETE whose WHERE is one EXISTS");
+        };
+        from_source(*plan)
+    };
+    for sql in [
+        "DELETE FROM o WHERE EXISTS (SELECT 1 FROM g WHERE g.oid = o.id)",
+        "DELETE FROM o WHERE EXISTS (SELECT 1 FROM g WHERE g.oid = o.id AND g.x IS NULL)",
+        "DELETE FROM o WHERE EXISTS (SELECT 1 FROM g WHERE g.oid = 1 AND g.x < 3)",
+    ] {
+        let source = delete_source(sql);
+        assert!(
+            probe_key(&source).is_some(),
+            "{sql}: expected a probe, got {source:?}"
+        );
+    }
+    for sql in [
+        "DELETE FROM o WHERE EXISTS (SELECT 1 FROM g WHERE g.oid = o.id AND 10 / g.x > 0)",
+        "DELETE FROM o WHERE EXISTS (SELECT 1 FROM g WHERE g.oid = 1 AND 10 / g.x > 0)",
+    ] {
+        let source = delete_source(sql);
+        assert!(
+            matches!(&source, Plan::Filter { input, .. } if matches!(**input, Plan::Scan { .. })),
+            "{sql}: expected Filter(Scan), got {source:?}"
+        );
+    }
+    let read = exists_source(plan_select(
+        &schema,
+        "SELECT v FROM o WHERE EXISTS (SELECT 1 FROM g WHERE g.oid = o.id AND 10 / g.x > 0)",
+    ));
+    assert!(
+        probe_key(&read).is_some(),
+        "a read keeps its probe: {read:?}"
+    );
+}

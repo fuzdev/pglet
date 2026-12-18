@@ -98,9 +98,10 @@ pub(crate) use expr::{
     transform_call_args,
 };
 pub(crate) use query::{
-    SelectParts, SetOpTyping, build_set_op, contains_aggregate, contains_unnest, contains_window,
-    lower_select, plan_no_from_distinct_on, plan_no_from_order_limit, plan_set_op_order_limit,
-    unify_values_columns, unknown_entry_enum_legality, unknown_output_columns,
+    SelectParts, SetOpTyping, WriteStatementGuard, build_set_op, contains_aggregate,
+    contains_unnest, contains_window, lower_select, plan_no_from_distinct_on,
+    plan_no_from_order_limit, plan_set_op_order_limit, unify_values_columns,
+    unknown_entry_enum_legality, unknown_output_columns,
 };
 pub use unknown_types::{coerce_unknown_types, set_coerce_unknown_types, unsupported_type_oid};
 
