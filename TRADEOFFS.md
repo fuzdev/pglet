@@ -8,16 +8,19 @@ stands. Every number here is measured or labeled an estimate.
 
 | Artifact | Raw | Gzipped (wire) | Gated? |
 |---|---|---|---|
-| WASM (`pglet_wasm_bg.wasm`), the recorded baseline | **~1655 KB** | ~676 KB | yes — raw bytes, under the lower of baseline +2% and the 1680 KB cap (`benches/size_baseline.json` is the recorded figure) |
+| WASM (`pglet_wasm_bg.wasm`), the recorded baseline | **~1655 KB** | **~676 KB** | yes — each figure under the lower of its baseline +2% and its cap: 1680 KB raw, 700 KB gzipped (`benches/size_baseline.json` is the recorded figure) |
 | Native (`pglet_server`) | ~2766 KB | ~1327 KB | no (secondary target) |
 
-The size **gate** is on **raw WASM bytes** (`npm run size:check`) — the size you
-build, deterministic across a fixed toolchain, so a regression is real code growth
-rather than compressor noise. The gzipped figure is the over-the-wire /
-download cost that matters for the embedded/browser use; it's reported alongside but
-not gated. **The cap is 1680 KB**, moved only by an explicit decision; `size:check` runs
-second in `cargo xtask gates`, so any full gate run enforces it — still worth running
-deliberately after size-growing work if you are not running the set. The native binary
+The size **gate** (`npm run size:check`) is on the WASM's **raw bytes** and its
+**gzipped bytes**, each against its own ceiling. Raw is the size you build, deterministic
+across a fixed toolchain, so a regression is real code growth rather than compressor
+noise. Gzipped is the over-the-wire / download cost that matters for the embedded/browser
+use, measured as `gzip -c` writes it (the measurement every recorded gzip figure here
+uses), and it moves a few bytes across clean builds of one tree, which the +2% absorbs.
+Either ceiling exceeded fails the gate, so a cut is judged by whichever cap binds. **The
+caps are 1680 KB raw and 700 KB gzipped**, each moved only by an explicit decision;
+`size:check` runs second in `cargo xtask gates`, so any full gate run enforces them —
+still worth running deliberately after size-growing work if you are not running the set. The native binary
 is the secondary target, reported only. The per-component breakdown below is estimated
 from dependency sizes — cargo-bloat doesn't support the wasm target, so a precise
 breakdown would have to be hand-rolled.
@@ -92,9 +95,9 @@ build profile the test suites' wasm leg would not match).
 
 Already fully aggressive: `opt-level = "z"`, `lto = true`, `codegen-units = 1`,
 `panic = "abort"`, `strip = true`, and **`wasm-opt -Oz` is on**. `-Oz` trades gzip for
-raw — measured on the Rust 1.98.0 build at −8.1% raw and +5.6% gzip — so it stays on while
-the raw gate binds and would come off if the gzip budget did. No custom allocator
-(`wee_alloc` is unmaintained and leaks).
+raw — measured on the Rust 1.98.0 build at −8.1% raw and +5.6% gzip — so it stays on:
+without it the build would clear the 700 KB gzip cap but not the 1680 KB raw one. No
+custom allocator (`wee_alloc` is unmaintained and leaks).
 
 Measured and not pulled, each under 4 KB: dropping `console_error_panic_hook` from default
 features (−2.2 KB; it costs the browser panic message, and the stripped profile re-adds the

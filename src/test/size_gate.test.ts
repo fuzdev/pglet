@@ -10,6 +10,7 @@ import { assert, describe, test } from 'vitest';
 
 import {
 	run_size_command,
+	SIZE_GZIP_HARD_CAP_BYTES,
 	SIZE_HARD_CAP_BYTES,
 	SIZE_WASM_DEFAULT,
 	type SizeGateDeps
@@ -106,11 +107,19 @@ const to_deps = (
 	print_error: (text) => printed.push(`ERR ${text}`)
 });
 
-const baseline_of = (wasm_bytes: number, extra: Record<string, unknown> = {}) => ({
+/** The default fake gzip's wasm output, so a baseline of it passes the gzip gate. */
+const WASM_GZIP_DEFAULT = 2048;
+
+/** A baseline as an older update wrote it, without `gzip_hard_cap_bytes`. */
+const baseline_of = (
+	wasm_bytes: number,
+	extra: Record<string, unknown> = {},
+	wasm_gzip_bytes = WASM_GZIP_DEFAULT
+) => ({
 	hard_cap_bytes: SIZE_HARD_CAP_BYTES,
 	tolerance_pct: 2,
 	artifacts: [
-		{ label: 'pglet_wasm_bg.wasm', kind: 'wasm', bytes: wasm_bytes, gzip_bytes: 1 },
+		{ label: 'pglet_wasm_bg.wasm', kind: 'wasm', bytes: wasm_bytes, gzip_bytes: wasm_gzip_bytes },
 		{ label: 'pglet_server', kind: 'native', bytes: 10 * 1024, gzip_bytes: 1 }
 	],
 	...extra
@@ -134,23 +143,26 @@ describe('run_size_command check', () => {
 		await run_size_command(to_deps(dir, printed), { mode: 'check', wasm: SIZE_WASM_DEFAULT });
 		assert.deepEqual(printed, [
 			'pglet_wasm_bg.wasm: 1000.0 KB raw (2.0 KB gzip wire)',
-			'  baseline 1000.0 KB · ceiling 1020.0 KB (min of baseline +2% and hard cap 1680.0 KB)',
+			'  raw: baseline 1000.0 KB · ceiling 1020.0 KB (min of baseline +2% and hard cap 1680.0 KB) · headroom 20.0 KB',
+			'  gzip: baseline 2.0 KB · ceiling 2.0 KB (min of baseline +2% and hard cap 700.0 KB) · headroom 40 B',
 			'pglet_server: 12.0 KB raw (4.0 KB gzip) — reported, not gated',
 			'  baseline 10.0 KB · delta +2.0 KB',
 			'OK'
 		]);
 	});
 
-	test('passes at exactly the ceiling, and notes a native binary that is not built', async () => {
+	test('passes with raw and gzip each at exactly its ceiling, and notes a native binary that is not built', async () => {
 		await using dir = await fs.temp_dir('pglet_size_gate_');
-		// floor(1000 * 1.02) = 1020: the ceiling itself passes
+		// floor(1000 * 1.02) = 1020 raw and floor(2048 * 1.02) = 2088 gzip: each ceiling itself passes
 		await to_checkout(dir, 1020, null, baseline_of(1000));
 		const printed: Array<string> = [];
-		await run_size_command(to_deps(dir, printed), { mode: 'check', wasm: SIZE_WASM_DEFAULT });
+		const gzip = to_fake_gzip({ [SIZE_WASM_DEFAULT]: 2088 });
+		await run_size_command(to_deps(dir, printed, gzip), { mode: 'check', wasm: SIZE_WASM_DEFAULT });
 		assert.deepEqual(printed, [
 			'note: native binary target/release/pglet_server not built — skipping (reported, not gated)',
 			'pglet_wasm_bg.wasm: 1.0 KB raw (2.0 KB gzip wire)',
-			'  baseline 1.0 KB · ceiling 1.0 KB (min of baseline +2% and hard cap 1680.0 KB)',
+			'  raw: baseline 1.0 KB · ceiling 1.0 KB (min of baseline +2% and hard cap 1680.0 KB) · headroom 0 B',
+			'  gzip: baseline 2.0 KB · ceiling 2.0 KB (min of baseline +2% and hard cap 700.0 KB) · headroom 0 B',
 			'OK'
 		]);
 	});
@@ -197,20 +209,21 @@ describe('run_size_command check', () => {
 		await assert_silent_failure(
 			run_size_command(to_deps(dir, printed), { mode: 'check', wasm: SIZE_WASM_DEFAULT })
 		);
-		assert.strictEqual(printed.at(-1), 'ERR FAIL: raw size 1.0 KB exceeds ceiling 1.0 KB');
+		assert.strictEqual(printed.at(-1), 'ERR FAIL: raw size 1021 B exceeds ceiling 1020 B (1.0 KB)');
 		assert.notInclude(printed, 'OK');
 	});
 
-	test('fails over the hard cap when the baseline +2% would allow it', async () => {
+	test('fails on raw over the hard cap, gzip under its own, when the baseline +2% would allow it', async () => {
 		await using dir = await fs.temp_dir('pglet_size_gate_');
 		await to_checkout(dir, SIZE_HARD_CAP_BYTES + 1, null, baseline_of(SIZE_HARD_CAP_BYTES));
 		const printed: Array<string> = [];
 		await assert_silent_failure(
 			run_size_command(to_deps(dir, printed), { mode: 'check', wasm: SIZE_WASM_DEFAULT })
 		);
-		assert.deepEqual(printed.slice(-2), [
-			'  baseline 1680.0 KB · ceiling 1680.0 KB (min of baseline +2% and hard cap 1680.0 KB)',
-			'ERR FAIL: raw size 1680.0 KB exceeds ceiling 1680.0 KB'
+		assert.deepEqual(printed.slice(-3), [
+			'  raw: baseline 1680.0 KB · ceiling 1680.0 KB (min of baseline +2% and hard cap 1680.0 KB) · over by 1 B',
+			'  gzip: baseline 2.0 KB · ceiling 2.0 KB (min of baseline +2% and hard cap 700.0 KB) · headroom 40 B',
+			'ERR FAIL: raw size 1720321 B exceeds ceiling 1720320 B (1680.0 KB)'
 		]);
 	});
 
@@ -226,9 +239,135 @@ describe('run_size_command check', () => {
 		await run_size_command(to_deps(dir, printed), { mode: 'check', wasm: SIZE_WASM_DEFAULT });
 		assert.include(
 			printed,
-			'  baseline 1.0 KB · ceiling 1.1 KB (min of baseline +10% and hard cap 2.0 KB)'
+			'  raw: baseline 1.0 KB · ceiling 1.1 KB (min of baseline +10% and hard cap 2.0 KB) · headroom 0 B'
 		);
 		assert.strictEqual(printed.at(-1), 'OK');
+	});
+
+	test('fails on gzip over its hard cap while raw is under its ceiling', async () => {
+		await using dir = await fs.temp_dir('pglet_size_gate_');
+		const gzip_bytes = SIZE_GZIP_HARD_CAP_BYTES + 1;
+		await to_checkout(dir, 1000, null, baseline_of(1000, {}, gzip_bytes));
+		const printed: Array<string> = [];
+		const gzip = to_fake_gzip({ [SIZE_WASM_DEFAULT]: gzip_bytes });
+		await assert_silent_failure(
+			run_size_command(to_deps(dir, printed, gzip), { mode: 'check', wasm: SIZE_WASM_DEFAULT })
+		);
+		assert.deepEqual(printed, [
+			'note: native binary target/release/pglet_server not built — skipping (reported, not gated)',
+			'pglet_wasm_bg.wasm: 1.0 KB raw (700.0 KB gzip wire)',
+			'  raw: baseline 1.0 KB · ceiling 1.0 KB (min of baseline +2% and hard cap 1680.0 KB) · headroom 20 B',
+			'  gzip: baseline 700.0 KB · ceiling 700.0 KB (min of baseline +2% and hard cap 700.0 KB) · over by 1 B',
+			'ERR FAIL: gzip size 716801 B exceeds ceiling 716800 B (700.0 KB)'
+		]);
+	});
+
+	test('fails one gzip byte over the gzip baseline +2%', async () => {
+		await using dir = await fs.temp_dir('pglet_size_gate_');
+		// floor(2000 * 1.02) = 2040, far under the gzip cap, so 2041 fails on the guard
+		await to_checkout(dir, 1000, null, baseline_of(1000, {}, 2000));
+		const printed: Array<string> = [];
+		const gzip = to_fake_gzip({ [SIZE_WASM_DEFAULT]: 2041 });
+		await assert_silent_failure(
+			run_size_command(to_deps(dir, printed, gzip), { mode: 'check', wasm: SIZE_WASM_DEFAULT })
+		);
+		assert.deepEqual(printed.slice(-2), [
+			'  gzip: baseline 2.0 KB · ceiling 2.0 KB (min of baseline +2% and hard cap 700.0 KB) · over by 1 B',
+			'ERR FAIL: gzip size 2041 B exceeds ceiling 2040 B (2.0 KB)'
+		]);
+	});
+
+	test('names both ceilings when both are exceeded', async () => {
+		await using dir = await fs.temp_dir('pglet_size_gate_');
+		await to_checkout(dir, 1021, null, baseline_of(1000, {}, 2000));
+		const printed: Array<string> = [];
+		const gzip = to_fake_gzip({ [SIZE_WASM_DEFAULT]: 2041 });
+		await assert_silent_failure(
+			run_size_command(to_deps(dir, printed, gzip), { mode: 'check', wasm: SIZE_WASM_DEFAULT })
+		);
+		assert.deepEqual(printed.slice(-2), [
+			'ERR FAIL: raw size 1021 B exceeds ceiling 1020 B (1.0 KB)',
+			'ERR FAIL: gzip size 2041 B exceeds ceiling 2040 B (2.0 KB)'
+		]);
+	});
+
+	test("reads the gzip cap the baseline records over the module's", async () => {
+		await using dir = await fs.temp_dir('pglet_size_gate_');
+		// the baseline +2% would allow 3060; the recorded cap of 3000 binds
+		await to_checkout(dir, 1000, null, baseline_of(1000, { gzip_hard_cap_bytes: 3000 }, 3000));
+		const printed: Array<string> = [];
+		const gzip = to_fake_gzip({ [SIZE_WASM_DEFAULT]: 3001 });
+		await assert_silent_failure(
+			run_size_command(to_deps(dir, printed, gzip), { mode: 'check', wasm: SIZE_WASM_DEFAULT })
+		);
+		assert.strictEqual(
+			printed.at(-1),
+			'ERR FAIL: gzip size 3001 B exceeds ceiling 3000 B (2.9 KB)'
+		);
+	});
+
+	test('falls back to the module gzip cap for a baseline that records none', async () => {
+		await using dir = await fs.temp_dir('pglet_size_gate_');
+		const baseline = baseline_of(1000, {}, SIZE_GZIP_HARD_CAP_BYTES * 2);
+		assert.notProperty(baseline, 'gzip_hard_cap_bytes');
+		await to_checkout(dir, 1000, null, baseline);
+		const printed: Array<string> = [];
+		const gzip = to_fake_gzip({ [SIZE_WASM_DEFAULT]: SIZE_GZIP_HARD_CAP_BYTES + 1 });
+		await assert_silent_failure(
+			run_size_command(to_deps(dir, printed, gzip), { mode: 'check', wasm: SIZE_WASM_DEFAULT })
+		);
+		assert.include(
+			printed,
+			'  gzip: baseline 1400.0 KB · ceiling 700.0 KB (min of baseline +2% and hard cap 700.0 KB) · over by 1 B'
+		);
+		assert.strictEqual(
+			printed.at(-1),
+			'ERR FAIL: gzip size 716801 B exceeds ceiling 716800 B (700.0 KB)'
+		);
+	});
+
+	test('refuses a wasm entry without gzip_bytes rather than gate gzip on the cap alone', async () => {
+		await using dir = await fs.temp_dir('pglet_size_gate_');
+		const baseline = baseline_of(1000);
+		delete (baseline.artifacts[0] as { gzip_bytes?: number }).gzip_bytes;
+		await to_checkout(dir, 1000, null, baseline);
+		const printed: Array<string> = [];
+		await assert_silent_failure(
+			run_size_command(to_deps(dir, printed), { mode: 'check', wasm: SIZE_WASM_DEFAULT })
+		);
+		assert.deepEqual(printed.slice(-1), [
+			'ERR baseline has no usable gzip figure for pglet_wasm_bg.wasm — run `npm run size:update`'
+		]);
+		assert.notInclude(printed, 'OK');
+	});
+
+	test('refuses a baseline with no entry for the wasm', async () => {
+		await using dir = await fs.temp_dir('pglet_size_gate_');
+		const baseline = baseline_of(1000);
+		baseline.artifacts = baseline.artifacts.filter((a) => a.kind !== 'wasm');
+		await to_checkout(dir, 1000, null, baseline);
+		const printed: Array<string> = [];
+		await assert_silent_failure(
+			run_size_command(to_deps(dir, printed), { mode: 'check', wasm: SIZE_WASM_DEFAULT })
+		);
+		assert.deepEqual(printed.slice(-2), [
+			'ERR baseline has no usable raw figure for pglet_wasm_bg.wasm — run `npm run size:update`',
+			'ERR baseline has no usable gzip figure for pglet_wasm_bg.wasm — run `npm run size:update`'
+		]);
+	});
+
+	test('refuses a non-numeric tolerance rather than gate against a NaN ceiling', async () => {
+		await using dir = await fs.temp_dir('pglet_size_gate_');
+		// a wasm far over any sane ceiling: `bytes > NaN` is false, so it would otherwise pass
+		await to_checkout(dir, 100 * 1000, null, baseline_of(1000, { tolerance_pct: 'two' }));
+		const printed: Array<string> = [];
+		await assert_silent_failure(
+			run_size_command(to_deps(dir, printed), { mode: 'check', wasm: SIZE_WASM_DEFAULT })
+		);
+		assert.deepEqual(printed.slice(-2), [
+			'ERR baseline has no usable raw figure for pglet_wasm_bg.wasm — run `npm run size:update`',
+			'ERR baseline has no usable gzip figure for pglet_wasm_bg.wasm — run `npm run size:update`'
+		]);
 	});
 
 	test('fails naming the update script when there is no baseline', async () => {
@@ -259,7 +398,7 @@ describe('run_size_command check', () => {
 			})
 		);
 		assert.deepEqual(calls, [{ args: ['-c', shipped], cwd: dir.path }]);
-		assert.strictEqual(printed.at(-1), 'ERR FAIL: raw size 4.9 KB exceeds ceiling 1.0 KB');
+		assert.strictEqual(printed.at(-1), 'ERR FAIL: raw size 5000 B exceeds ceiling 1020 B (1.0 KB)');
 	});
 
 	test('throws when gzip fails rather than gate on a figure it did not measure', async () => {
@@ -295,6 +434,7 @@ describe('run_size_command update', () => {
 					timestamp: '2026-01-02T03:04:05.000Z',
 					git_commit: 'abc1234',
 					hard_cap_bytes: SIZE_HARD_CAP_BYTES,
+					gzip_hard_cap_bytes: SIZE_GZIP_HARD_CAP_BYTES,
 					tolerance_pct: 2,
 					artifacts: [
 						{ label: 'pglet_wasm_bg.wasm', kind: 'wasm', bytes: 3000, gzip_bytes: 2048 },
@@ -324,6 +464,7 @@ describe('run_size_command update', () => {
 		);
 		const written = JSON.parse(await dir.read_text('benches/size_baseline.json'));
 		assert.strictEqual(written.git_commit, 'unknown');
+		assert.strictEqual(written.gzip_hard_cap_bytes, SIZE_GZIP_HARD_CAP_BYTES);
 		assert.deepEqual(
 			written.artifacts.map((a: { label: string }) => a.label),
 			['pglet_wasm_bg.wasm']

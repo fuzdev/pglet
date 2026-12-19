@@ -1,14 +1,15 @@
 {
-	"timestamp": "2026-12-19T18:48:00.012Z",
-	"git_commit": "3df8971-dirty",
+	"timestamp": "2026-12-19T21:12:12.953Z",
+	"git_commit": "e3de8c8-dirty",
 	"hard_cap_bytes": 1720320,
+	"gzip_hard_cap_bytes": 716800,
 	"tolerance_pct": 2,
 	"artifacts": [
 		{
 			"label": "pglet_wasm_bg.wasm",
 			"kind": "wasm",
 			"bytes": 1695103,
-			"gzip_bytes": 692254
+			"gzip_bytes": 692255
 		},
 		{
 			"label": "pglet_server",

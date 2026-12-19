@@ -125,8 +125,8 @@ run); a live Postgres for the gates that compare against it (`test:fixtures`,
 `test:fixtures:profile-lock`, `test:dump`, `test:pg-dump`, `test:copy`,
 `test:keywords`); `wasm-pack` for the two wasm gates, which downloads `wasm-opt` into
 its cache on the first `wasm:build`; `gzip` for
-`size:check`, which measures the gzipped wasm on the `--check` path too and **throws**
-rather than skipping without it; `git` for `size:check --update` **only**, which stamps
+`size:check`, which gates the gzipped wasm and **throws** rather than skipping without
+it; `git` for `size:check --update` **only**, which stamps
 the commit into the baseline it writes; and the `psql`/`pg_dump` client binaries
 (`test:dump` runs `psql`, `test:pg-dump` both), which those two gates **skip, exit 0**
 without. A cold clone also fetches cargo's registry dependencies, and `npm ci` its npm

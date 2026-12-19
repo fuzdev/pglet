@@ -249,8 +249,8 @@ of recorded divergences.
 - **Size:** the WASM artifact measured ~1613 KB raw / ~647 KB gzipped over the wire at the 0.1.0
   measurement (`benches/pglite_size_comparison.json`) — about a tenth of pglite's raw payload and an eighth of
   its gzipped one.
-  The gate is on raw bytes (deterministic; gzip is reported, not gated) against the
-  recorded baseline +2% and a hard cap, re-validated on every full gate run. The recorded figures are `benches/size_baseline.json`; the budget and
+  The gate is on raw and gzipped bytes, each against the recorded baseline +2% and its own
+  hard cap, re-validated on every full gate run. The recorded figures are `benches/size_baseline.json`; the budget and
   what has been cut to hold it are `TRADEOFFS.md`.
 - **Startup (target <100 ms):** native spawn→ready is ~1 ms p50 across
   storage modes; in-process WASM init is ~3.6 ms p50 for a full cold load

@@ -37,7 +37,8 @@ export type Args = s.Infer<typeof Args>;
  * (`GIT_LOCAL_PASS_ENV`).
  */
 export const task: Task<Args> = {
-	summary: 'gate the raw wasm size against benches/size_baseline.json (npm run size:check)',
+	summary:
+		'gate the raw and gzipped wasm size against benches/size_baseline.json (npm run size:check)',
 	Args,
 	run: async ({ task_args }) => {
 		const checkout = await fs.open_dir(to_task_checkout_path(import.meta.url));

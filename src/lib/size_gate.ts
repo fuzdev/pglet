@@ -1,15 +1,15 @@
 /**
  * pglet's size gate, the body of `npm run size:check` and `npm run size:update`.
  *
- * Gates the **raw** wasm byte size, the size you build and directly control, against the
- * recorded baseline plus a hard cap. The gzipped (over-the-wire) size and the native
- * binary are measured and reported for information only; they are not gated. Raw bytes
- * are near-deterministic for a fixed toolchain, so a regression is a real code-size
- * change, not compressor noise.
+ * Gates the wasm twice, each figure against the recorded baseline plus its own hard cap:
+ * the **raw** byte size, the size you build and directly control, and the **gzipped**
+ * (over-the-wire) size, the download the embedded and browser uses pay. Either ceiling
+ * exceeded fails the gate, so a cut is judged by whichever cap binds. The native binary is
+ * measured and reported for information only; it is not gated.
  *
  * The scripts build the artifact first (they chain `wasm:build`). gzip is shelled out
- * (`gzip -c`, `to_gzip_args`) for the reported wire size, the measurement every
- * recorded gzip figure uses.
+ * (`gzip -c`, `to_gzip_args`) for the wire size, the measurement every recorded gzip
+ * figure uses.
  *
  * @module
  */
@@ -47,6 +47,13 @@ export const SIZE_BASELINE_NAME = 'size_baseline.json';
  * set. Raising it is a deliberate decision, never a tripwire to move quietly.
  */
 export const SIZE_HARD_CAP_BYTES = 1680 * 1024;
+
+/**
+ * The gzipped-bytes hard backstop, measured as `gzip -c` (`to_gzip_args`) writes it. Like
+ * `SIZE_HARD_CAP_BYTES` it is the source of truth for the baseline's
+ * `gzip_hard_cap_bytes`, and raising it is a deliberate decision.
+ */
+export const SIZE_GZIP_HARD_CAP_BYTES = 700 * 1024;
 
 /** The growth over the baseline absorbed as toolchain noise before failing, in percent. */
 export const SIZE_TOLERANCE_PCT = 2;
@@ -91,11 +98,23 @@ export interface SizeGateOptions {
 
 interface SizeBaseline {
 	hard_cap_bytes?: number;
+	gzip_hard_cap_bytes?: number;
 	tolerance_pct?: number;
 	artifacts: Array<SizeArtifact>;
 }
 
 const kb = (n: number): string => `${(n / 1024).toFixed(1)} KB`;
+
+/** Bytes under 1 KB, so a one-byte margin is not rounded away to `0.0 KB`. */
+const kb_or_bytes = (n: number): string => (n < 1024 ? `${n} B` : kb(n));
+
+/** What is left under a ceiling, or how far over it a figure is. */
+const to_headroom = (n: number): string =>
+	n < 0 ? `over by ${kb_or_bytes(-n)}` : `headroom ${kb_or_bytes(n)}`;
+
+/** The lower of the baseline grown by `tolerance` percent (rounded down) and `hard_cap`. */
+const to_ceiling = (base: number, tolerance: number, hard_cap: number): number =>
+	Math.min(Math.floor(base * (1 + tolerance / 100)), hard_cap);
 
 /**
  * The byte count `gzip -c` writes for `path` in `dir`.
@@ -144,8 +163,8 @@ const measure_native = async (deps: SizeGateDeps): Promise<SizeArtifact | null> 
  * Checks the wasm against the baseline, or with `mode: 'update'` records this build as
  * the baseline.
  *
- * @throws ReportedError - exit 1 after naming the failure: the wasm is over its ceiling, or
- * there is no readable baseline
+ * @throws ReportedError - exit 1 after naming the failure: the wasm's raw or gzipped size is
+ * over its ceiling, or there is no readable baseline or no usable figure in it
  * @throws Error - when an artifact can't be measured
  */
 export const run_size_command = async (
@@ -161,6 +180,7 @@ export const run_size_command = async (
 			timestamp: deps.now().toISOString(),
 			git_commit: deps.git ? await git_bench_stamp(deps.git, deps.checkout) : BENCH_STAMP_UNKNOWN,
 			hard_cap_bytes: SIZE_HARD_CAP_BYTES,
+			gzip_hard_cap_bytes: SIZE_GZIP_HARD_CAP_BYTES,
 			tolerance_pct: SIZE_TOLERANCE_PCT,
 			artifacts: native ? [artifact, native] : [artifact]
 		};
@@ -185,18 +205,51 @@ export const run_size_command = async (
 	}
 
 	const base = baseline.artifacts.find((a) => a.label === artifact.label);
-	const hard_cap = baseline.hard_cap_bytes ?? SIZE_HARD_CAP_BYTES;
 	const tolerance = baseline.tolerance_pct ?? SIZE_TOLERANCE_PCT;
-	const ceiling = Math.min(
-		base ? Math.floor(base.bytes * (1 + tolerance / 100)) : Infinity,
-		hard_cap
-	);
+	// each figure against its own ceiling: either one exceeded fails
+	const figures = [
+		{
+			name: 'raw',
+			bytes: artifact.bytes,
+			base: base?.bytes,
+			hard_cap: baseline.hard_cap_bytes ?? SIZE_HARD_CAP_BYTES
+		},
+		{
+			name: 'gzip',
+			bytes: artifact.gzip_bytes,
+			base: base?.gzip_bytes,
+			hard_cap: baseline.gzip_hard_cap_bytes ?? SIZE_GZIP_HARD_CAP_BYTES
+		}
+	];
+	// a figure with no usable baseline is refused, never gated against the cap alone: a
+	// missing entry or field, or a non-numeric tolerance, cap or size, would otherwise
+	// make a ceiling of the cap or of NaN, which every size passes
+	const gated: Array<{
+		name: string;
+		bytes: number;
+		base: number;
+		hard_cap: number;
+		ceiling: number;
+	}> = [];
+	for (const f of figures) {
+		const ceiling = typeof f.base === 'number' ? to_ceiling(f.base, tolerance, f.hard_cap) : NaN;
+		if (typeof f.base !== 'number' || !Number.isFinite(ceiling)) {
+			print_error(
+				`baseline has no usable ${f.name} figure for ${artifact.label} — run \`npm run size:update\``
+			);
+			continue;
+		}
+		gated.push({ ...f, base: f.base, ceiling });
+	}
+	if (gated.length < figures.length) throw new ReportedError();
 
 	print(`${artifact.label}: ${kb(artifact.bytes)} raw (${kb(artifact.gzip_bytes)} gzip wire)`);
-	print(
-		`  baseline ${base ? kb(base.bytes) : '—'} · ceiling ${kb(ceiling)} ` +
-			`(min of baseline +${tolerance}% and hard cap ${kb(hard_cap)})`
-	);
+	for (const g of gated) {
+		print(
+			`  ${g.name}: baseline ${kb(g.base)} · ceiling ${kb(g.ceiling)} ` +
+				`(min of baseline +${tolerance}% and hard cap ${kb(g.hard_cap)}) · ${to_headroom(g.ceiling - g.bytes)}`
+		);
+	}
 
 	// the native binary: reported for information only, never gated
 	if (native) {
@@ -210,9 +263,12 @@ export const run_size_command = async (
 		}
 	}
 
-	if (artifact.bytes > ceiling) {
-		print_error(`FAIL: raw size ${kb(artifact.bytes)} exceeds ceiling ${kb(ceiling)}`);
-		throw new ReportedError();
+	const failed = gated.filter((g) => g.bytes > g.ceiling);
+	for (const g of failed) {
+		print_error(
+			`FAIL: ${g.name} size ${g.bytes} B exceeds ceiling ${g.ceiling} B (${kb(g.ceiling)})`
+		);
 	}
+	if (failed.length > 0) throw new ReportedError();
 	print('OK');
 };
