@@ -21,6 +21,7 @@ fn slot(table: Option<&str>, names: &[&str], t: &str, name: &str) -> String {
         OuterSlot::Claimed => "claimed".to_string(),
         OuterSlot::Ambiguous => "ambiguous".to_string(),
         OuterSlot::Unclaimed => "unclaimed".to_string(),
+        OuterSlot::Sealed => "sealed".to_string(),
     }
 }
 
@@ -45,6 +46,7 @@ fn pair_slot(refs: &[(Option<&str>, &str, bool)], t: Option<&str>, name: &str) -
         OuterSlot::Claimed => "claimed".to_string(),
         OuterSlot::Ambiguous => "ambiguous".to_string(),
         OuterSlot::Unclaimed => "unclaimed".to_string(),
+        OuterSlot::Sealed => "sealed".to_string(),
     }
 }
 
@@ -116,6 +118,7 @@ fn bare_slot(table: Option<&str>, names: &[&str], name: &str) -> String {
         OuterSlot::Claimed => "claimed".to_string(),
         OuterSlot::Ambiguous => "ambiguous".to_string(),
         OuterSlot::Unclaimed => "unclaimed".to_string(),
+        OuterSlot::Sealed => "sealed".to_string(),
     }
 }
 
@@ -260,4 +263,52 @@ fn two_exact_claimants_at_one_level_are_ambiguous_and_suffixes_are_not_claimants
     // `a_pair_frame_resolves_a_bare_name_one_relation_claims`. This arm is what a
     // scope whose pairs could not be derived still gets.
     assert_eq!(bare_slot(None, &["a.w", "b.y"], "w"), "unclaimed");
+}
+
+/// A run-once sub-plan's first run goes under a sealed chain (`EvalEnv::sealed`): a
+/// frame from the seal outward that would answer is `Sealed`, never a value, while a
+/// frame pushed inside the run — the sub-plan's own rows, for a sub-plan within it —
+/// answers as before, and a reference no frame claims is still the inner resolver's.
+#[test]
+fn a_sealed_frame_answers_nothing_and_a_frame_inside_it_still_does() {
+    let verdict = |slot: OuterSlot<'_>| match slot {
+        OuterSlot::Found(_, i) => format!("found({i})"),
+        OuterSlot::Claimed => "claimed".to_string(),
+        OuterSlot::Ambiguous => "ambiguous".to_string(),
+        OuterSlot::Unclaimed => "unclaimed".to_string(),
+        OuterSlot::Sealed => "sealed".to_string(),
+    };
+    let types = [TypeOid::Int4];
+    let outer_row = [Value::Int4(1)];
+    let outer = OuterFrame::new(&["a"], &types, &[], Some("o"), &outer_row, None);
+    let sealed = EvalEnv::EMPTY.push(&outer).sealed();
+    assert_eq!(verdict(sealed.resolve_outer_slot(Some("o"), "a")), "sealed");
+    assert_eq!(verdict(sealed.resolve_outer_slot(None, "a")), "sealed");
+    assert_eq!(
+        verdict(sealed.resolve_outer_slot(Some("o"), "zz")),
+        "sealed"
+    );
+    assert_eq!(
+        verdict(sealed.resolve_outer_slot(Some("q"), "a")),
+        "unclaimed"
+    );
+    let inner_row = [Value::Int4(2)];
+    let inner = OuterFrame::new(
+        &["b"],
+        &types,
+        &[],
+        Some("i"),
+        &inner_row,
+        sealed.outer_scope(),
+    );
+    let within = sealed.push(&inner);
+    assert_eq!(
+        verdict(within.resolve_outer_slot(Some("i"), "b")),
+        "found(0)"
+    );
+    assert_eq!(verdict(within.resolve_outer_slot(None, "b")), "found(0)");
+    assert_eq!(verdict(within.resolve_outer_slot(None, "a")), "sealed");
+    // Unsealed, the same chain answers from the outer frame.
+    let open = EvalEnv::EMPTY.push(&outer);
+    assert_eq!(verdict(open.resolve_outer_slot(Some("o"), "a")), "found(0)");
 }

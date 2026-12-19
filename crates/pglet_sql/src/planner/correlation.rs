@@ -52,7 +52,8 @@
 //!
 //! @module
 
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 
 use crate::Result;
 use crate::catalog::Schema;
@@ -61,7 +62,7 @@ use super::coercion::{ColumnScope, OutputEntry, check_boolean_clause, resolve_ex
 use super::dml::{
     insert_returning_relations, lowers_clauses, on_conflict_action_scope, returning_scope,
 };
-use super::expr::{BoolContext, Expr};
+use super::expr::{BoolContext, Correlation, Expr};
 use super::plan::{
     CtePlan, EnclosingColumns, InsertRows, OnConflictAction, Plan, scan_effective_name,
 };
@@ -274,7 +275,7 @@ pub fn refuse_write_level_aggregates(plan: &Plan, schema: &Schema) -> Result<()>
 
 /// The sub-plans `expr` holds directly, not looking inside one.
 fn clause_subplans<'e>(expr: &'e Expr, out: &mut Vec<&'e Plan>) {
-    if let Expr::Subquery { plan } | Expr::Exists { plan, .. } | Expr::InSubquery { plan, .. } =
+    if let Expr::Subquery { plan, .. } | Expr::Exists { plan, .. } | Expr::InSubquery { plan, .. } =
         expr
     {
         out.push(plan);
@@ -1353,6 +1354,7 @@ fn visit_expr(
         let taken = std::mem::replace(expr, Expr::Default);
         *expr = resolve_expr_types_gated(taken, here, schema)?;
     }
+    judge_references(expr, here);
     descend_subplans(expr, here, schema, chain_is_complete)
 }
 
@@ -1387,16 +1389,18 @@ fn descend_subplans(
         return Ok(());
     }
     match expr {
-        Expr::Subquery { plan } | Expr::Exists { plan, .. } => {
-            resolve_level(plan, here, schema, chain_is_complete)
-        }
+        Expr::Subquery { plan, correlation }
+        | Expr::Exists {
+            plan, correlation, ..
+        } => resolve_subplan(plan, correlation, here, schema, chain_is_complete),
         Expr::InSubquery {
             expr: subject,
             plan,
+            correlation,
             ..
         } => {
             descend_subplans(subject, here, schema, chain_is_complete)?;
-            resolve_level(plan, here, schema, chain_is_complete)
+            resolve_subplan(plan, correlation, here, schema, chain_is_complete)
         }
         // The chain-forming variants are descended from this frame (`crate::depth`).
         Expr::BinaryOp { left, right, .. } | Expr::AnyAll { left, right, .. } => {
@@ -1811,4 +1815,135 @@ fn push_target_relation(
         // it; only its columns are not. See the `Plan::Scan` arm.
         scope.push_partial_relation(alias.unwrap_or(table).to_string(), HashMap::new());
     }
+}
+
+// ---------------------------------------------------------------------------
+// The run-once proof
+// ---------------------------------------------------------------------------
+//
+// A sub-plan whose answer cannot change from one enclosing row to the next runs once
+// per statement (`Correlation::Uncorrelated`, the executor's `SubplanMemo`). The proof
+// rides this walk rather than keeping a second scoping model: every column reference
+// the walk resolves inside a sub-plan is judged by the scope it was resolved against
+// ([`ColumnScope::binding_relations`]), and the sub-plan is uncorrelated when none
+// binds to a relation of the chain it was descended under — by relation identity,
+// since a `LATERAL` item's chain makes level numbers unfit to say "outside". A
+// reference whose binding is anything but certain counts as reading outside.
+//
+// Three things make the verdict `Unproven` besides a reference reading outside, each
+// the conservative side: a column reference in the finished sub-plan the walk never
+// judged (an expression this walk does not reach is one whose binding nobody
+// checked), a `CteScan` anywhere in it (a recursive CTE's working table changes
+// between iterations), and an error. A verdict set at a pass over an incomplete chain
+// stays sound: a reference bound at a level inside the sub-plan binds there however
+// far the chain grows outward, since both walks stop at the first claimant.
+
+thread_local! {
+    /// The sub-plans whose proof is open on this thread, innermost last, and the
+    /// references the walk has judged since the outermost opened.
+    static PROOF: RefCell<Proof> = RefCell::new(Proof::default());
+}
+
+#[derive(Default)]
+struct Proof {
+    open: Vec<OpenProof>,
+    judged: Vec<*const Expr>,
+}
+
+struct OpenProof {
+    /// The relations of the chain the sub-plan was descended under, sorted.
+    outside: Vec<u64>,
+    reads_outside: bool,
+    /// Where in [`Proof::judged`] this sub-plan's references start.
+    judged_from: usize,
+}
+
+/// [`resolve_level`] over the sub-plan of an `Expr::Subquery` / `Exists` / `InSubquery`,
+/// setting its [`Correlation`] from what the walk judged inside it.
+fn resolve_subplan(
+    plan: &mut Plan,
+    correlation: &mut Correlation,
+    here: &ColumnScope,
+    schema: &Schema,
+    chain_is_complete: bool,
+) -> Result<()> {
+    let mut outside = here.relation_ids();
+    outside.sort_unstable();
+    PROOF.with_borrow_mut(|proof| {
+        let judged_from = proof.judged.len();
+        proof.open.push(OpenProof {
+            outside,
+            reads_outside: false,
+            judged_from,
+        });
+    });
+    let resolved = resolve_level(plan, here, schema, chain_is_complete);
+    let (reads_outside, judged) = PROOF.with_borrow_mut(|proof| {
+        let Some(open) = proof.open.pop() else {
+            return (true, HashSet::new());
+        };
+        // A sub-plan already known to read outside needs no coverage check.
+        let judged: HashSet<*const Expr> = if open.reads_outside {
+            HashSet::new()
+        } else {
+            proof
+                .judged
+                .get(open.judged_from..)
+                .unwrap_or_default()
+                .iter()
+                .copied()
+                .collect()
+        };
+        if proof.open.is_empty() {
+            proof.judged.clear();
+        }
+        (open.reads_outside, judged)
+    });
+    *correlation = if resolved.is_ok() && !reads_outside && all_references_judged(plan, &judged) {
+        Correlation::Uncorrelated
+    } else {
+        Correlation::Unproven
+    };
+    resolved
+}
+
+/// Judge the column references `expr` holds at this level — not inside a sub-plan,
+/// whose own level judges them — against `here`, for every sub-plan whose proof is open.
+fn judge_references(expr: &Expr, here: &ColumnScope) {
+    PROOF.with_borrow_mut(|proof| {
+        if proof.open.is_empty() {
+            return;
+        }
+        // An explicit stack: an operator chain can be as deep as the depth limit allows.
+        let mut stack = vec![expr];
+        while let Some(e) = stack.pop() {
+            if let Expr::Column { table, name } = e {
+                let bound = here.binding_relations(table.as_deref(), name);
+                for open in &mut proof.open {
+                    let outside = bound.as_ref().is_none_or(|ids| {
+                        ids.iter().any(|id| open.outside.binary_search(id).is_ok())
+                    });
+                    open.reads_outside |= outside;
+                }
+                proof.judged.push(std::ptr::from_ref(e));
+            }
+            e.for_each_child(|child| stack.push(child));
+        }
+    });
+}
+
+/// Whether the walk judged every column reference in `plan`, its sub-plans' included,
+/// and `plan` reads no CTE.
+fn all_references_judged(plan: &Plan, judged: &HashSet<*const Expr>) -> bool {
+    let mut reads_cte = false;
+    let mut unjudged = false;
+    crate::depth::for_each_node(
+        plan,
+        &mut |node| reads_cte |= matches!(node, Plan::CteScan { .. }),
+        &mut |expr| {
+            unjudged |=
+                matches!(expr, Expr::Column { .. }) && !judged.contains(&std::ptr::from_ref(expr));
+        },
+    );
+    !reads_cte && !unjudged
 }

@@ -311,7 +311,7 @@ pub fn expr_enum_with<T: PartialEq>(expr: &Expr, leaf: &EnumLeaves<'_, T>) -> Op
 
         // The walk's second leaf: a scalar subquery's enum is its plan's first output
         // column's, which only the caller's catalog can read (§ The boundary).
-        Expr::Subquery { plan } => (leaf.subquery)(plan),
+        Expr::Subquery { plan, .. } => (leaf.subquery)(plan),
 
         // Boolean-valued: a comparison, a quantified comparison, a null/boolean test,
         // a negation, an `IN` in either spelling, `EXISTS`. `BinaryOp`'s arithmetic and
@@ -455,18 +455,22 @@ pub(super) fn column_enum_order<'x, R: ColumnResolver>(
         if resolver.scope_has_table(t) {
             return resolver.column_enum_order(Some(t), name);
         }
-        return match env.resolve_outer_slot(Some(t), name) {
+        // A declared member order is the same for every row: read past a run-once seal.
+        return match env.unsealed().resolve_outer_slot(Some(t), name) {
             OuterSlot::Found(frame, i) => frame.enum_order_at(i),
-            OuterSlot::Claimed | OuterSlot::Ambiguous => None,
+            OuterSlot::Claimed | OuterSlot::Ambiguous | OuterSlot::Sealed => None,
             OuterSlot::Unclaimed => resolver.column_enum_order(Some(t), name),
         };
     }
     match resolver.resolve(None, name) {
         Ok(_) => resolver.column_enum_order(None, name),
         Err(Error::AmbiguousColumn { .. }) => None,
-        Err(_) => match env.resolve_outer_slot(None, name) {
+        Err(_) => match env.unsealed().resolve_outer_slot(None, name) {
             OuterSlot::Found(frame, i) => frame.enum_order_at(i),
-            OuterSlot::Claimed | OuterSlot::Ambiguous | OuterSlot::Unclaimed => None,
+            OuterSlot::Claimed
+            | OuterSlot::Ambiguous
+            | OuterSlot::Unclaimed
+            | OuterSlot::Sealed => None,
         },
     }
 }

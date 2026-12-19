@@ -2,30 +2,174 @@
 
 use super::columns::{ColumnRef, ScopeIdentity};
 use crate::catalog::Schema;
-use crate::planner::{Expr, Plan, UsingMatch};
+use crate::planner::{Correlation, Expr, Plan, UsingMatch};
 use crate::types::{ColumnDesc, TypeOid, Value};
 use crate::{Error, Result};
 use pglet_core::ToastStatus;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashSet;
+use std::rc::Rc;
 
 /// Callback type for executing scalar subqueries.
 ///
-/// The callback receives a Plan and should execute it, returning a single Value.
+/// The callback receives a Plan and what the planner proved of its correlation, and
+/// should execute it — once per statement for an [`Correlation::Uncorrelated`] one, where
+/// the evaluating context keeps a [`SubplanMemo`] — returning a single Value.
 /// If the subquery returns no rows, the callback should return `Value::Null`.
 /// If the subquery returns multiple rows/columns, the callback should return an error.
-pub type SubqueryFn<'a> = Option<&'a dyn Fn(&Plan) -> Result<Value>>;
+pub type SubqueryFn<'a> = Option<&'a dyn Fn(&Plan, Correlation) -> Result<Value>>;
 
 /// Callback type for executing IN subqueries.
 ///
-/// The callback receives a Plan and should execute it, returning all values from
-/// the first column of all rows. Used for `expr IN (SELECT ...)` evaluation.
-pub type InSubqueryFn<'a> = Option<&'a dyn Fn(&Plan) -> Result<Vec<Value>>>;
+/// The callback receives a Plan and its correlation, as [`SubqueryFn`]'s does, and should
+/// execute it, returning all values from the first column of all rows — shared, so an
+/// answer a statement keeps is not copied per row. Used for `expr IN (SELECT ...)`.
+pub type InSubqueryFn<'a> = Option<&'a dyn Fn(&Plan, Correlation) -> Result<Rc<InSet>>>;
+
+/// An `IN` sub-plan's answer: the values of its first column, and a hash of them that the
+/// second probe builds ([`Self::probe`]).
+///
+/// A set answered once per evaluation is probed once, so it never pays for the hash; a
+/// set a statement keeps ([`SubplanMemo`]) is probed once per outer row, and a backlog
+/// `DELETE … WHERE id IN (SELECT id … LIMIT n)` was quadratic in its scan of it.
+#[derive(Debug)]
+pub struct InSet {
+    values: Vec<Value>,
+    probes: Cell<u32>,
+    index: OnceCell<Option<InIndex>>,
+}
+
+/// The hash of an [`InSet`] whose non-NULL values are all of one [`InKey`] kind.
+#[derive(Debug)]
+struct InIndex {
+    keys: HashSet<InKey>,
+    /// A non-NULL value, the one a probe checks the comparison's legality against.
+    first: usize,
+    has_null: bool,
+}
+
+/// A value's identity under `=` where that is its bytes: the integer widths widened as
+/// `values_equal` widens them, `text`, `uuid`. Every other kind is compared one by one.
+#[derive(Debug, PartialEq, Eq, Hash)]
+enum InKey {
+    Int(i64),
+    Text(Box<str>),
+    Uuid([u8; 16]),
+}
+
+impl InKey {
+    fn of(value: &Value) -> Option<Self> {
+        Some(match value {
+            Value::Int2(v) => Self::Int(i64::from(*v)),
+            Value::Int4(v) => Self::Int(i64::from(*v)),
+            Value::Int8(v) => Self::Int(*v),
+            Value::Text(v) => Self::Text(v.as_str().into()),
+            Value::Uuid(v) => Self::Uuid(*v),
+            _ => return None,
+        })
+    }
+
+    const fn same_kind(&self, other: &Self) -> bool {
+        matches!(
+            (self, other),
+            (Self::Int(_), Self::Int(_))
+                | (Self::Text(_), Self::Text(_))
+                | (Self::Uuid(_), Self::Uuid(_))
+        )
+    }
+}
+
+/// What a probe of an [`InSet`] found.
+#[derive(Debug)]
+pub enum InProbe<'a> {
+    /// Whether the operand equals a value of the set, and whether one is NULL. `first` is
+    /// a non-NULL value of the set: comparing the operand with it raises what comparing
+    /// it with any of them would.
+    Hashed {
+        found: bool,
+        has_null: bool,
+        first: &'a Value,
+    },
+    /// No hash answers for the operand: compare it with each value.
+    Scan(&'a [Value]),
+}
+
+impl InSet {
+    /// The set of `values`, unhashed.
+    #[must_use]
+    pub const fn new(values: Vec<Value>) -> Self {
+        Self {
+            values,
+            probes: Cell::new(0),
+            index: OnceCell::new(),
+        }
+    }
+
+    /// The values, in the sub-plan's order.
+    #[must_use]
+    pub fn values(&self) -> &[Value] {
+        &self.values
+    }
+
+    /// Look `val`, a non-NULL operand, up: through the hash from the second probe on,
+    /// where every non-NULL value and `val` are of one [`InKey`] kind; else
+    /// [`InProbe::Scan`].
+    #[must_use]
+    pub fn probe(&self, val: &Value) -> InProbe<'_> {
+        let probes = self.probes.get().saturating_add(1);
+        self.probes.set(probes);
+        if probes < 2 {
+            return InProbe::Scan(&self.values);
+        }
+        let Some(index) = self.index.get_or_init(|| self.hash()) else {
+            return InProbe::Scan(&self.values);
+        };
+        let first = &self.values[index.first];
+        match (InKey::of(val), InKey::of(first)) {
+            (Some(key), Some(kind)) if key.same_kind(&kind) => InProbe::Hashed {
+                found: index.keys.contains(&key),
+                has_null: index.has_null,
+                first,
+            },
+            _ => InProbe::Scan(&self.values),
+        }
+    }
+
+    /// The hash of the values, or `None` where one is of no [`InKey`] kind, two are of
+    /// different kinds, or none is non-NULL.
+    fn hash(&self) -> Option<InIndex> {
+        let mut keys = HashSet::with_capacity(self.values.len());
+        let mut first: Option<(usize, InKey)> = None;
+        let mut has_null = false;
+        for (i, value) in self.values.iter().enumerate() {
+            if value.is_null() {
+                has_null = true;
+                continue;
+            }
+            let key = InKey::of(value)?;
+            match &first {
+                Some((_, kind)) if !kind.same_kind(&key) => return None,
+                Some(_) => {}
+                None => first = Some((i, InKey::of(value)?)),
+            }
+            keys.insert(key);
+        }
+        let (first, _) = first?;
+        Some(InIndex {
+            keys,
+            first,
+            has_null,
+        })
+    }
+}
 
 /// Callback type for executing `EXISTS(SELECT ...)` subqueries.
 ///
-/// The callback receives a Plan and should execute it, returning `true` iff the
+/// The callback receives a Plan and its correlation, as [`SubqueryFn`]'s does, and
+/// should execute it, returning `true` iff the
 /// sub-plan produced at least one row (the `NOT EXISTS` negation is applied by
 /// the caller, not the callback). Used for `[NOT] EXISTS(SELECT ...)` evaluation.
-pub type ExistsFn<'a> = Option<&'a dyn Fn(&Plan) -> Result<bool>>;
+pub type ExistsFn<'a> = Option<&'a dyn Fn(&Plan, Correlation) -> Result<bool>>;
 
 /// The refusal of an aggregate the walk reaches with no value lent for it.
 pub(super) const AGGREGATE_NOT_COMPUTED: &str =
@@ -94,6 +238,104 @@ pub struct MaterializedCte {
     pub rows: Vec<Vec<Value>>,
 }
 
+/// The answers of the sub-plans one statement runs once ([`Correlation::Uncorrelated`]),
+/// by the address of the sub-plan's root.
+///
+/// Made fresh by each `execute_with_storage` call and dropped with it, so an answer
+/// never outlives the statement that computed it: a plan held in a cache recurs at the
+/// same address in the next execution, over rows that may have changed since. A
+/// data-modifying `WITH` entry, the `WITH` body, and each statement of a `DO` block are
+/// calls of their own; a recursive entry's iterations share their call's, as 18.7 keeps
+/// an initPlan across them.
+///
+/// Filled on a sub-plan's first use — the moment it ran before, so an error it raises,
+/// and whether it raises at all, keep their order — and an error is never kept.
+#[derive(Default)]
+pub struct SubplanMemo {
+    answers: RefCell<Vec<(*const Plan, SubplanAnswer)>>,
+}
+
+/// One kept answer: what each of the three sub-plan forms evaluates to.
+#[derive(Clone)]
+enum SubplanAnswer {
+    Scalar(Value),
+    Set(Rc<InSet>),
+    Exists(bool),
+}
+
+impl std::fmt::Debug for SubplanMemo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SubplanMemo")
+    }
+}
+
+impl SubplanMemo {
+    fn answer(
+        &self,
+        plan: &Plan,
+        run: impl FnOnce() -> Result<SubplanAnswer>,
+    ) -> Result<SubplanAnswer> {
+        let key = std::ptr::from_ref(plan);
+        // The borrow ends before `run`: the sub-plan's own sub-plans consult this memo.
+        let kept = self
+            .answers
+            .borrow()
+            .iter()
+            .find(|(at, _)| *at == key)
+            .map(|(_, answer)| answer.clone());
+        if let Some(answer) = kept {
+            return Ok(answer);
+        }
+        let answer = run()?;
+        self.answers.borrow_mut().push((key, answer.clone()));
+        Ok(answer)
+    }
+
+    /// A scalar sub-plan's value, run by `run` the first time only.
+    ///
+    /// # Errors
+    ///
+    /// What `run` raises.
+    pub fn scalar(&self, plan: &Plan, run: impl FnOnce() -> Result<Value>) -> Result<Value> {
+        match self.answer(plan, || run().map(SubplanAnswer::Scalar))? {
+            SubplanAnswer::Scalar(value) => Ok(value),
+            SubplanAnswer::Set(_) | SubplanAnswer::Exists(_) => Err(Error::Internal(MEMO_FORM)),
+        }
+    }
+
+    /// An `IN` sub-plan's values, run by `run` the first time only.
+    ///
+    /// # Errors
+    ///
+    /// What `run` raises.
+    pub fn set(&self, plan: &Plan, run: impl FnOnce() -> Result<Rc<InSet>>) -> Result<Rc<InSet>> {
+        match self.answer(plan, || run().map(SubplanAnswer::Set))? {
+            SubplanAnswer::Set(values) => Ok(values),
+            SubplanAnswer::Scalar(_) | SubplanAnswer::Exists(_) => Err(Error::Internal(MEMO_FORM)),
+        }
+    }
+
+    /// An `EXISTS` sub-plan's answer, run by `run` the first time only.
+    ///
+    /// # Errors
+    ///
+    /// What `run` raises.
+    pub fn exists(&self, plan: &Plan, run: impl FnOnce() -> Result<bool>) -> Result<bool> {
+        match self.answer(plan, || run().map(SubplanAnswer::Exists))? {
+            SubplanAnswer::Exists(found) => Ok(found),
+            SubplanAnswer::Scalar(_) | SubplanAnswer::Set(_) => Err(Error::Internal(MEMO_FORM)),
+        }
+    }
+}
+
+/// One sub-plan root evaluated as two forms in one statement — which no plan builds.
+const MEMO_FORM: &str = "a sub-plan kept for its statement was read as another form";
+
+/// A sub-plan run once per statement read an enclosing row: the planner proved it
+/// could not ([`Correlation::Uncorrelated`]), so its answer is not the statement's.
+pub(super) const SEALED_READ: &str =
+    "a sub-plan run once per statement read an enclosing query's row";
+
 /// Runtime context an expression resolves against that is **not** part of the
 /// row being evaluated: the bound parameters and the enclosing (outer) query
 /// scope for correlated subqueries.
@@ -148,6 +390,13 @@ pub struct EvalEnv<'a> {
     /// ([`Self::with_toast_status`]); `None` elsewhere, where every table is "not known"
     /// and a stored value is refused rather than sized.
     toast: Option<ToastLens<'a>>,
+    /// The statement's [`SubplanMemo`], where the evaluating context keeps one; `None`
+    /// runs every sub-plan per evaluation.
+    subplans: Option<&'a SubplanMemo>,
+    /// The frame a run-once sub-plan is running under, if one is ([`Self::sealed`]):
+    /// it and every frame beyond it are outside the sub-plan, and a reference that one
+    /// of them would answer is an internal error, not a value.
+    seal: Option<&'a OuterFrame<'a>>,
 }
 
 /// A borrowed [`ToastStatus`], `Copy` like the environment that holds it.
@@ -394,6 +643,9 @@ pub(super) enum OuterSlot<'a> {
     Ambiguous,
     /// No frame claims it; the inner resolver's own verdict stands.
     Unclaimed,
+    /// A frame outside a run-once sub-plan ([`EvalEnv::sealed`]) would answer — an
+    /// internal error, [`SEALED_READ`].
+    Sealed,
 }
 
 impl<'a> EvalEnv<'a> {
@@ -405,6 +657,8 @@ impl<'a> EvalEnv<'a> {
         ctes: &[],
         schema: None,
         toast: None,
+        subplans: None,
+        seal: None,
     };
 
     /// Build an environment over the portal's bound parameter values.
@@ -416,6 +670,8 @@ impl<'a> EvalEnv<'a> {
             ctes: &[],
             schema: None,
             toast: None,
+            subplans: None,
+            seal: None,
         }
     }
 
@@ -432,6 +688,8 @@ impl<'a> EvalEnv<'a> {
             ctes: self.ctes,
             schema: Some(schema),
             toast: self.toast,
+            subplans: self.subplans,
+            seal: self.seal,
         }
     }
 
@@ -448,6 +706,8 @@ impl<'a> EvalEnv<'a> {
             ctes: self.ctes,
             schema: self.schema,
             toast: Some(ToastLens(status)),
+            subplans: self.subplans,
+            seal: self.seal,
         }
     }
 
@@ -485,6 +745,8 @@ impl<'a> EvalEnv<'a> {
             ctes: self.ctes,
             schema: self.schema,
             toast: self.toast,
+            subplans: self.subplans,
+            seal: self.seal,
         }
     }
 
@@ -503,6 +765,71 @@ impl<'a> EvalEnv<'a> {
             ctes,
             schema: self.schema,
             toast: self.toast,
+            subplans: self.subplans,
+            seal: self.seal,
+        }
+    }
+
+    /// Derive an environment that keeps the run-once sub-plans' answers in `memo` — the
+    /// statement's, installed by `execute_with_storage`.
+    #[must_use]
+    pub const fn with_subplans<'b>(&self, memo: &'b SubplanMemo) -> EvalEnv<'b>
+    where
+        'a: 'b,
+    {
+        EvalEnv {
+            params: self.params,
+            outer: self.outer,
+            ctes: self.ctes,
+            schema: self.schema,
+            toast: self.toast,
+            subplans: Some(memo),
+            seal: self.seal,
+        }
+    }
+
+    /// The statement's [`SubplanMemo`], if the evaluating context keeps one.
+    #[must_use]
+    pub const fn subplans(&self) -> Option<&'a SubplanMemo> {
+        self.subplans
+    }
+
+    /// This environment, sealed at its innermost frame: the one a run-once sub-plan's
+    /// first run goes under.
+    ///
+    /// The frames stay, so a reference resolves as it would have, and a reference
+    /// that a frame from the sealed one outward would answer raises
+    /// `XX000` rather than reading a row of the evaluation that happened to run first.
+    /// Cutting the chain would not do: a reference no frame claims falls back to the
+    /// inner resolver's bare match (`resolve_column`), which could then bind a
+    /// qualified outer reference to an inner column of the same name.
+    #[must_use]
+    pub const fn sealed(&self) -> Self {
+        EvalEnv {
+            params: self.params,
+            outer: self.outer,
+            ctes: self.ctes,
+            schema: self.schema,
+            toast: self.toast,
+            subplans: self.subplans,
+            seal: self.outer,
+        }
+    }
+
+    /// This environment without its seal, for a read of what a frame **declares** — a
+    /// column's type, an enum's member order — which is the same for every row the frame
+    /// is pushed with, so a run-once sub-plan reading it through the seal reads nothing
+    /// that varies. Only a value read is refused there ([`OuterSlot::Sealed`]).
+    #[must_use]
+    pub(super) const fn unsealed(&self) -> Self {
+        EvalEnv {
+            params: self.params,
+            outer: self.outer,
+            ctes: self.ctes,
+            schema: self.schema,
+            toast: self.toast,
+            subplans: self.subplans,
+            seal: None,
         }
     }
 
@@ -558,7 +885,9 @@ impl<'a> EvalEnv<'a> {
     /// where the value path raises renders one column as another's type.
     pub(super) fn resolve_outer_slot(&self, table: Option<&str>, name: &str) -> OuterSlot<'a> {
         let mut frame = self.outer;
+        let mut sealed = false;
         while let Some(f) = frame {
+            sealed = sealed || self.seal.is_some_and(|seal| std::ptr::eq(seal, f));
             let claim = match table {
                 // An owning frame stops the walk whatever its answer; a frame that
                 // owns nothing here is simply skipped.
@@ -566,16 +895,16 @@ impl<'a> EvalEnv<'a> {
                 Some(_) => UsingMatch::Missing,
                 None => f.claim_bare(name),
             };
-            match claim {
-                UsingMatch::Found(i) => return OuterSlot::Found(f, i),
-                UsingMatch::Ambiguous => return OuterSlot::Ambiguous,
+            let slot = match claim {
+                UsingMatch::Found(i) => OuterSlot::Found(f, i),
+                UsingMatch::Ambiguous => OuterSlot::Ambiguous,
+                UsingMatch::Missing if table.is_some_and(|t| f.owns(t)) => OuterSlot::Claimed,
                 UsingMatch::Missing => {
-                    if table.is_some_and(|t| f.owns(t)) {
-                        return OuterSlot::Claimed;
-                    }
+                    frame = f.parent;
+                    continue;
                 }
-            }
-            frame = f.parent;
+            };
+            return if sealed { OuterSlot::Sealed } else { slot };
         }
         OuterSlot::Unclaimed
     }

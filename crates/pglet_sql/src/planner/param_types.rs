@@ -1644,7 +1644,7 @@ impl Inference {
             // in `EXISTS(SELECT 1 FROM fact WHERE hash = $1)`) gets typed from the
             // inner scan's columns. Both are non-correlated — the plan resolves its
             // own tables.
-            Expr::Subquery { plan } | Expr::Exists { plan, .. } => {
+            Expr::Subquery { plan, .. } | Expr::Exists { plan, .. } => {
                 self.walk_scoped(plan, schema, None);
             }
             Expr::Alias { expr: inner, .. }

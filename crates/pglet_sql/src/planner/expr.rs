@@ -7,6 +7,34 @@ use crate::types::{ColumnDesc, TypeOid, Value};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 
+/// What the planner proved about a sub-plan's reads of the levels enclosing it: the
+/// fact the executor's per-statement memo runs on.
+///
+/// [`Self::Uncorrelated`] is a proof that every column reference anywhere in the
+/// sub-plan binds at a level inside it, so its answer is one for the whole statement:
+/// the executor runs it once, on first use, as Postgres runs a parameter-free initPlan.
+/// [`Self::Unproven`] is a correlated sub-plan or one the proof could not judge, and
+/// runs per row. The proof is `planner::correlation`'s; a memoized run that reaches an
+/// enclosing row fails loud rather than answering (`EvalEnv::sealed`).
+///
+/// Not part of the expression's identity: equality ignores it and serialization skips
+/// it, since `GROUP BY` matching and `structural_identity` compare expressions by
+/// what they compute.
+#[derive(Debug, Clone, Copy, Default)]
+pub enum Correlation {
+    /// Per row: correlated, or not proven otherwise.
+    #[default]
+    Unproven,
+    /// Once per statement.
+    Uncorrelated,
+}
+
+impl PartialEq for Correlation {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
 /// Expression in a query plan.
 //
 // Walkers that recurse over an expression's direct scalar sub-expressions share one
@@ -71,12 +99,18 @@ pub enum Expr {
     /// Scalar subquery - returns a single value from a nested query.
     Subquery {
         plan: Box<super::Plan>,
+        /// What the planner proved of the sub-plan's reads of enclosing levels.
+        #[serde(skip)]
+        correlation: Correlation,
     },
     /// IN subquery - `expr [NOT] IN (SELECT ...)`.
     InSubquery {
         expr: Box<Self>,
         plan: Box<super::Plan>,
         negated: bool,
+        /// What the planner proved of the sub-plan's reads of enclosing levels.
+        #[serde(skip)]
+        correlation: Correlation,
     },
     /// `[NOT] EXISTS(SELECT ...)` — an existence test. Evaluates to a boolean:
     /// `true` iff the sub-plan returns at least one row (column count is irrelevant
@@ -88,6 +122,9 @@ pub enum Expr {
     Exists {
         plan: Box<super::Plan>,
         negated: bool,
+        /// What the planner proved of the sub-plan's reads of enclosing levels.
+        #[serde(skip)]
+        correlation: Correlation,
     },
     /// IN list - `expr [NOT] IN (val1, val2, ...)`.
     InList {
@@ -4299,7 +4336,7 @@ pub fn shared_leaf_cell_type(
         Expr::Parameter { .. } => None,
         // A scalar subquery is its plan's first output column — the scope's business,
         // because only it knows what that plan resolves against.
-        Expr::Subquery { plan } => scope.subquery_type(plan),
+        Expr::Subquery { plan, .. } => scope.subquery_type(plan),
         // `date_trunc`'s result type is its **source** (arg 1), unlike the other string
         // functions' fixed result type.
         Expr::StringFn {
@@ -4686,10 +4723,9 @@ impl Expr {
 
     /// Whether a volatile call ([`Self::is_volatile_call`]) stands anywhere in this
     /// node's scalar tree. A sub-query is a leaf here, as `for_each_child` reads it: an
-    /// uncorrelated one is evaluated once on 18.6 too, its `InitPlan` running once —
-    /// pglet re-evaluates one for each outer row elsewhere (`EDGES.md` row 319), but a
-    /// projection `unnest`'s scalar slot that is not volatile is evaluated once, which is
-    /// 18.6's count.
+    /// uncorrelated one is evaluated once per statement, as 18.6's `InitPlan` is
+    /// ([`Correlation::Uncorrelated`]), so a projection `unnest`'s scalar slot holding
+    /// one counts as not volatile and is evaluated once, which is 18.6's count.
     #[must_use]
     pub fn contains_volatile_call(&self) -> bool {
         if self.is_volatile_call() {
@@ -5154,10 +5190,14 @@ mod child_visitor_tests {
             Expr::Bound(Value::Null),
             Expr::Builtin(BuiltinFn::Now),
             // A self-contained sub-`Plan` is a leaf — never descended into.
-            Expr::Subquery { plan: dummy_plan() },
+            Expr::Subquery {
+                plan: dummy_plan(),
+                correlation: crate::planner::Correlation::Unproven,
+            },
             Expr::Exists {
                 plan: dummy_plan(),
                 negated: false,
+                correlation: crate::planner::Correlation::Unproven,
             },
         ] {
             assert_eq!(children(&leaf), "", "{leaf:?} should be a leaf");
@@ -5192,6 +5232,7 @@ mod child_visitor_tests {
                 expr: Box::new(col("a")),
                 plan: dummy_plan(),
                 negated: false,
+                correlation: crate::planner::Correlation::Unproven,
             },
         ];
         for e in cases {
@@ -5446,13 +5487,20 @@ mod plan_is_not_persistable {
             })
         };
         vec![
-            ("Subquery", Expr::Subquery { plan: plan() }),
+            (
+                "Subquery",
+                Expr::Subquery {
+                    plan: plan(),
+                    correlation: crate::planner::Correlation::Unproven,
+                },
+            ),
             (
                 "InSubquery",
                 Expr::InSubquery {
                     expr: Box::new(Expr::Literal(Literal::Int(1))),
                     plan: plan(),
                     negated: false,
+                    correlation: crate::planner::Correlation::Unproven,
                 },
             ),
             (
@@ -5460,6 +5508,7 @@ mod plan_is_not_persistable {
                 Expr::Exists {
                     plan: plan(),
                     negated: true,
+                    correlation: crate::planner::Correlation::Unproven,
                 },
             ),
             (
@@ -5467,6 +5516,7 @@ mod plan_is_not_persistable {
                 Expr::Not(Box::new(Expr::Exists {
                     plan: plan(),
                     negated: false,
+                    correlation: crate::planner::Correlation::Unproven,
                 })),
             ),
         ]
@@ -5660,6 +5710,7 @@ mod postcard_layout {
                     certain: crate::planner::CertainTypes::default(),
                     enclosing: crate::planner::EnclosingColumns::default(),
                 }),
+                correlation: crate::planner::Correlation::Unproven,
             }),
             11,
             "Expr::Subquery tag shifted"
@@ -6401,10 +6452,12 @@ mod serialize_expr_determinism {
         vec![
             Expr::Subquery {
                 plan: Box::new(subplan()),
+                correlation: crate::planner::Correlation::Unproven,
             },
             Expr::Exists {
                 plan: Box::new(subplan()),
                 negated: true,
+                correlation: crate::planner::Correlation::Unproven,
             },
             Expr::InSubquery {
                 expr: Box::new(Expr::Bound(Value::Numeric(
@@ -6412,6 +6465,7 @@ mod serialize_expr_determinism {
                 ))),
                 plan: Box::new(subplan()),
                 negated: false,
+                correlation: crate::planner::Correlation::Unproven,
             },
         ]
     }

@@ -821,6 +821,29 @@ pub fn plan_depth(plan: &Plan) -> usize {
     tree_depth(Node::Plan(plan), std::ptr::null(), 0)
 }
 
+/// Visit every expression and plan node under `plan` — `plan` itself, its expressions,
+/// and every sub-plan's, to any depth — in no particular order, with an explicit stack.
+///
+/// The reach [`plan_depth`] measures, lent to a reader that must see every node: the
+/// planner's run-once proof checks with it that the scope walk judged every column
+/// reference of a sub-plan (`planner::correlation`).
+pub fn for_each_node(plan: &Plan, on_plan: &mut dyn FnMut(&Plan), on_expr: &mut dyn FnMut(&Expr)) {
+    let mut stack = vec![Node::Plan(plan)];
+    while let Some(node) = stack.pop() {
+        let mut push = |child| stack.push(child);
+        match node {
+            Node::Plan(plan) => {
+                on_plan(plan);
+                plan_children(plan, &mut push);
+            }
+            Node::Expr(expr) => {
+                on_expr(expr);
+                expr_children(expr, &mut push);
+            }
+        }
+    }
+}
+
 /// The depth of `expr`, one of whose subtrees is already measured.
 ///
 /// The node at address `known` — found by address, and read only for its own level's
@@ -928,7 +951,7 @@ impl<'a> WalkStack<'a> {
 /// leaf.
 fn expr_children<'a>(expr: &'a Expr, push: &mut dyn FnMut(Node<'a>)) {
     match expr {
-        Expr::Subquery { plan } | Expr::Exists { plan, .. } | Expr::InSubquery { plan, .. } => {
+        Expr::Subquery { plan, .. } | Expr::Exists { plan, .. } | Expr::InSubquery { plan, .. } => {
             push(Node::Plan(plan));
         }
         _ => {}

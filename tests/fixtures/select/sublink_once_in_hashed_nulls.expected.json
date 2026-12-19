@@ -1,0 +1,30 @@
+{
+  "rows": [
+    {
+      "g": 1,
+      "is_in": true,
+      "not_in": false
+    },
+    {
+      "g": 2,
+      "is_in": null,
+      "not_in": null
+    },
+    {
+      "g": 3,
+      "is_in": true,
+      "not_in": false
+    },
+    {
+      "g": 4,
+      "is_in": null,
+      "not_in": null
+    },
+    {
+      "g": null,
+      "is_in": null,
+      "not_in": null
+    }
+  ],
+  "rowCount": 5
+}

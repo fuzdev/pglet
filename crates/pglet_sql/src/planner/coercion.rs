@@ -978,7 +978,7 @@ fn cast_jsonb_concat_subqueries(expr: &mut Expr, scope: &ColumnScope, schema: &S
         return;
     };
     for side in [left, right] {
-        if let Expr::Subquery { plan } = side.as_ref()
+        if let Expr::Subquery { plan, .. } = side.as_ref()
             && resolved_subquery_type(plan, scope, schema) == Some(TypeOid::Jsonb)
         {
             let taken = std::mem::replace(&mut **side, Expr::Default);
@@ -1030,26 +1030,28 @@ fn type_scalar_subquery_branches_rest(
     schema: &Schema,
     in_fold: bool,
 ) -> Result<Expr> {
-    let cast = |plan, target_type| Expr::Cast {
-        expr: Box::new(Expr::Subquery { plan }),
+    let cast = |plan, correlation, target_type| Expr::Cast {
+        expr: Box::new(Expr::Subquery { plan, correlation }),
         target_type,
     };
     // Under a fold, a subquery whose column is certain — wherever it stands.
     let expr = match expr {
-        Expr::Subquery { plan } if in_fold => {
+        Expr::Subquery { plan, correlation } if in_fold => {
             return Ok(match certain_scalar_subquery_type(&plan, schema) {
-                Some(target_type) => cast(plan, target_type),
-                None => Expr::Subquery { plan },
+                Some(target_type) => cast(plan, correlation, target_type),
+                None => Expr::Subquery { plan, correlation },
             });
         }
         other => other,
     };
     // A branch the certain reading left bare, where its type is resolved.
     let branch = |e: Expr| match e {
-        Expr::Subquery { plan } => match resolved_subquery_type(&plan, scope, schema) {
-            Some(target_type) => cast(plan, target_type),
-            None => Expr::Subquery { plan },
-        },
+        Expr::Subquery { plan, correlation } => {
+            match resolved_subquery_type(&plan, scope, schema) {
+                Some(target_type) => cast(plan, correlation, target_type),
+                None => Expr::Subquery { plan, correlation },
+            }
+        }
         other => other,
     };
     let in_fold = in_fold
@@ -1464,7 +1466,7 @@ fn wildcard_column_type(
 /// Whether every scalar subquery in `expr` has a resolved type under `leaf` — an
 /// `EXISTS` or `IN (SELECT …)` is `boolean` whatever its plan.
 fn scalar_subqueries_resolved(expr: &Expr, leaf: &ResolvedLeafScope<'_>) -> bool {
-    if let Expr::Subquery { plan } = expr {
+    if let Expr::Subquery { plan, .. } = expr {
         return leaf.subquery_type(plan).is_some();
     }
     let mut resolved = true;
@@ -1908,7 +1910,7 @@ fn branch_type_with_subqueries(
     schema: &Schema,
 ) -> Option<ResolvedType> {
     match expr {
-        Expr::Subquery { plan } => branch_subquery_type(plan, scope, schema),
+        Expr::Subquery { plan, .. } => branch_subquery_type(plan, scope, schema),
         _ => concrete_branch_resolved(expr, scope, Some(schema)),
     }
 }
@@ -1923,7 +1925,7 @@ fn branch_type_with_subqueries(
 /// row.
 fn is_untyped_branch(expr: &Expr, scope: &ColumnScope, schema: &Schema) -> bool {
     match expr {
-        Expr::Subquery { plan } => branch_subquery_type(plan, scope, schema).is_none(),
+        Expr::Subquery { plan, .. } => branch_subquery_type(plan, scope, schema).is_none(),
         _ => is_untyped_column(expr, scope),
     }
 }
@@ -2164,6 +2166,9 @@ pub fn resolve_expr_types_no_columns(expr: Expr, schema: &Schema) -> Result<Expr
 
 /// One relation visible to the comparison gate: the name a **qualified** reference
 /// must spell, plus that relation's `column → ResolvedType` map.
+/// The next [`ScopeRelation::id`]: process-wide, so no two constructions share one.
+static NEXT_RELATION_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 #[derive(Debug, Clone)]
 struct ScopeRelation {
     /// The FROM alias if one was given, else the table name — Postgres hides the
@@ -2239,6 +2244,15 @@ struct ScopeRelation {
     /// `None` for every other relation, a base one included where its values are not
     /// read from a stored row: `RETURNING`'s target.
     stored: Option<StoredTable>,
+    /// Which construction of a relation this is: unique to the relation a scope builder
+    /// pushed, and kept by every copy of it — the clone a chain carries outward under
+    /// [`ColumnScope::nested_in`] included.
+    ///
+    /// The planner's run-once proof reads it (`planner::correlation`): a sub-plan is
+    /// uncorrelated when no reference inside it binds to a relation of the chain it was
+    /// descended under, and level numbers cannot say that — a `LATERAL` item's chain
+    /// splices the join's left side in ahead of the enclosing levels.
+    id: u64,
 }
 
 /// The catalog table a [`ScopeRelation`] reads stored rows of, with the column facts
@@ -2686,6 +2700,7 @@ impl ColumnScope {
             base: false,
             certain: std::collections::HashSet::new(),
             stored: None,
+            id: NEXT_RELATION_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         });
     }
 
@@ -2854,6 +2869,47 @@ impl ColumnScope {
             self.binding(qualifier, name),
             Binding::NoRelation | Binding::NoColumn
         )
+    }
+
+    /// The relations of the level `qualifier.name` binds at ([`ScopeRelation::id`]), or
+    /// `None` when [`Self::binding`]'s verdict is anything but bound — the run-once
+    /// proof's question of a reference, which counts `None` as reading outside.
+    ///
+    /// The level is found by the walk `binding` takes, so the two cannot disagree on
+    /// where a reference binds; a level that binds a name by its output list or a
+    /// `USING` merge answers its relations too, possibly none.
+    pub(super) fn binding_relations(
+        &self,
+        qualifier: Option<&str>,
+        name: &str,
+    ) -> Option<Vec<u64>> {
+        if !matches!(self.binding(qualifier, name), Binding::Bound) {
+            return None;
+        }
+        let level = match (qualifier, name) {
+            (Some(q), _) => self.levels().find(|&l| self.relation_at(l, q).is_some())?,
+            (None, "*") => 0,
+            (None, n) if self.output_name_binding(n).is_some() => 0,
+            (None, n) => self.levels().find(|&l| {
+                self.merged_at(l, n)
+                    || self
+                        .relations
+                        .iter()
+                        .any(|r| r.level == l && !r.pseudo && r.columns.contains_key(n))
+            })?,
+        };
+        Some(
+            self.relations
+                .iter()
+                .filter(|r| r.level == level)
+                .map(|r| r.id)
+                .collect(),
+        )
+    }
+
+    /// Every relation of this chain ([`ScopeRelation::id`]), at every level.
+    pub(super) fn relation_ids(&self) -> Vec<u64> {
+        self.relations.iter().map(|r| r.id).collect()
     }
 
     /// This scope's verdict on one column reference — the one [`Self::check_binding`]
@@ -3463,7 +3519,7 @@ fn check_expr_semantics(expr: &Expr, scope: &ColumnScope, schema: &Schema) -> Re
     // analyzes the two in. Only a scope that is the whole namespace can judge it, and it
     // is judged once: a closed scope at a level's own lowering, never one the chained
     // re-run builds (`nested`), which judges the level below in its own descent.
-    if let Expr::Subquery { plan } | Expr::Exists { plan, .. } | Expr::InSubquery { plan, .. } =
+    if let Expr::Subquery { plan, .. } | Expr::Exists { plan, .. } | Expr::InSubquery { plan, .. } =
         expr
         && scope.closed
         && !scope.nested
@@ -4404,7 +4460,7 @@ fn branch_type_in(
         // which is where its sub-plan's column is certain, for the reader that holds a
         // catalog to ask it with ([`certain_scalar_subquery_type`]). At the written
         // reach, and to every other reader, it has no type of its own.
-        Expr::Subquery { plan } if reach == BranchReach::Computed => subquery(plan),
+        Expr::Subquery { plan, .. } if reach == BranchReach::Computed => subquery(plan),
         _ => None,
     }
 }

@@ -614,7 +614,7 @@ pub(super) fn plan_relations_resolvable(plan: &Plan, schema: &Schema) -> bool {
 /// this function takes the plan.
 pub(super) fn expr_relations_resolvable(expr: &Expr, schema: &Schema) -> bool {
     match expr {
-        Expr::Subquery { plan } | Expr::Exists { plan, .. } | Expr::InSubquery { plan, .. }
+        Expr::Subquery { plan, .. } | Expr::Exists { plan, .. } | Expr::InSubquery { plan, .. }
             if !plan_relations_resolvable(plan, schema) =>
         {
             return false;

@@ -2313,10 +2313,14 @@ COPY g (id, \"order\", tags, note) FROM stdin;
             Expr::Bound(_) => ("Bound", Vec::new()),
             // The per-`BuiltinFn` spellings are covered by `BUILTIN_FNS`.
             Expr::Builtin(_) => ("Builtin", Vec::new()),
-            Expr::Subquery { plan: _ } => ("Subquery", Vec::new()),
+            Expr::Subquery {
+                plan: _,
+                correlation: _,
+            } => ("Subquery", Vec::new()),
             Expr::Exists {
                 plan: _,
                 negated: _,
+                correlation: _,
             } => ("Exists", Vec::new()),
             Expr::Negate(e) => ("Negate", vec![e.as_ref()]),
             Expr::UnaryPlus(e) => ("UnaryPlus", vec![e.as_ref()]),
@@ -2377,6 +2381,7 @@ COPY g (id, \"order\", tags, note) FROM stdin;
                 expr,
                 plan: _,
                 negated: _,
+                correlation: _,
             } => ("InSubquery", vec![expr.as_ref()]),
             // Three render arms: the **N-ary** `AND`/`OR` chain (`render_bool_chain`,
             // which `render_binary_op` takes before anything else), infix

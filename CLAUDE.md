@@ -74,6 +74,14 @@ The engine-wide rules are worth having here. Each one is written out in full
   exact matches. A qualifier from the evaluating level's own FROM clause never reaches
   the chain: a resolver over a node's output names is given its level's FROM names
   (`SimpleColumns::within_level`). Full version: `docs/scope.md`.
+- **An uncorrelated sub-plan runs once per statement, on first use, and only the
+  planner says it is uncorrelated.** The correlation re-walk proves it
+  (`Correlation::Uncorrelated` on the expression): every reference inside binds to a
+  relation of the sub-plan's own levels, by relation identity, and the walk judged every
+  one. Never decide it from what an evaluation happened to read. The answer lives in the
+  `SubplanMemo` one `execute_with_storage` call owns, and the first run goes under a
+  sealed frame chain, so reading an enclosing row is `XX000`, never a value.
+  `docs/scope.md` § An uncorrelated sub-plan runs once per statement.
 - **In a grouping query, the scalar walk reads each aggregate's value by node, and an
   aggregate is only skipped when the branch it's in is decided by its shape alone.** A
   branch (and its aggregates) is dropped only under a literal `true` / `false` /

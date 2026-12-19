@@ -49,8 +49,9 @@ pub use copy::{
     resolve_columns,
 };
 pub use expr::{
-    EnumLeaves, EvalEnv, MaterializedCte, boolean_context_operand, eval_expr, eval_expr_env,
-    expr_enum_with, predicate_holds, subquery_enum_name, unify_enum_pair, values_compare,
+    EnumLeaves, EvalEnv, MaterializedCte, SubplanMemo, boolean_context_operand, eval_expr,
+    eval_expr_env, expr_enum_with, predicate_holds, subquery_enum_name, unify_enum_pair,
+    values_compare,
 };
 // The one read-only table lookup, re-exported for the server's COPY pre-flight — which
 // resolves the target *before* the engine does and would otherwise answer `42P01` where
@@ -140,6 +141,11 @@ pub fn execute_with_storage<S: Storage>(
     session: &mut SequenceSession,
 ) -> Result<QueryResult> {
     crate::depth::check_stack()?;
+    // The answers of this statement's run-once sub-plans, dropped with the call: a
+    // data-modifying `WITH` entry, the `WITH` body, a `DO` statement and a locked
+    // query's input come back through here and keep their own.
+    let subplans = SubplanMemo::default();
+    let env = env.with_subplans(&subplans);
     // A DDL statement changes the schema shape, so any plan held against the old
     // schema is now stale. Bump the generation here — the single chokepoint every
     // DDL path funnels through — so a plan held against the old schema (a server

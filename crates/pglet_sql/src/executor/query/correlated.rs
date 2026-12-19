@@ -10,12 +10,14 @@
 
 use crate::Result;
 use crate::catalog::Schema;
-use crate::planner::{Expr, Plan};
+use crate::planner::{Correlation, Expr, Plan};
 use crate::types::{TypeOid, Value};
+use std::rc::Rc;
 
 use super::super::Storage;
 use super::super::expr::{
-    ColumnResolver, EvalEnv, OuterFrame, ScopeIdentity, SimpleColumns, SubqueryExec, eval_expr_full,
+    ColumnResolver, EvalEnv, InSet, OuterFrame, ScopeIdentity, SimpleColumns, SubqueryExec,
+    eval_expr_full,
 };
 use super::execute_plan_node;
 
@@ -48,8 +50,10 @@ use super::execute_plan_node;
 /// a new outer frame onto `env`, and the subquery callbacks run the **unmodified** inner
 /// plan under that child env. A correlated `Expr::Column` inside the subquery the
 /// inner scope doesn't own resolves against this frame at eval time — no per-row
-/// plan clone, no outer-ref substitution. A non-correlated subquery simply never
-/// reads the frame, so it behaves exactly as before. `env` also carries the bound
+/// plan clone, no outer-ref substitution. An uncorrelated one
+/// ([`Correlation::Uncorrelated`]) runs once per statement where `env` keeps a
+/// [`SubplanMemo`](super::super::expr::SubplanMemo), its first run under the child
+/// sealed at this frame ([`EvalEnv::sealed`]). `env` also carries the bound
 /// parameters, so a `$N` *inside* the subquery resolves too.
 #[expect(
     clippy::too_many_arguments,
@@ -127,9 +131,28 @@ pub fn eval_expr_subquery_with<S: Storage, R: ColumnResolver>(
         env.outer_scope(),
     );
     let child = env.push(&frame);
-    let scalar_fn = |plan: &Plan| execute_scalar_subquery(plan, schema, storage, child);
-    let in_list_fn = |plan: &Plan| execute_in_subquery(plan, schema, storage, child);
-    let exists_fn = |plan: &Plan| execute_exists_subquery(plan, schema, storage, child);
+    // A run-once sub-plan ([`Correlation::Uncorrelated`]) runs the first time under the
+    // child sealed at `frame`, so a read of this row or any row further out raises
+    // rather than answering every later evaluation with the first one's.
+    let memo = child.subplans().map(|memo| (memo, child.sealed()));
+    let scalar_fn = |plan: &Plan, correlation: Correlation| match (correlation, memo) {
+        (Correlation::Uncorrelated, Some((memo, sealed))) => memo.scalar(plan, || {
+            execute_scalar_subquery(plan, schema, storage, sealed)
+        }),
+        _ => execute_scalar_subquery(plan, schema, storage, child),
+    };
+    let in_list_fn = |plan: &Plan, correlation: Correlation| match (correlation, memo) {
+        (Correlation::Uncorrelated, Some((memo, sealed))) => {
+            memo.set(plan, || execute_in_subquery(plan, schema, storage, sealed))
+        }
+        _ => execute_in_subquery(plan, schema, storage, child),
+    };
+    let exists_fn = |plan: &Plan, correlation: Correlation| match (correlation, memo) {
+        (Correlation::Uncorrelated, Some((memo, sealed))) => memo.exists(plan, || {
+            execute_exists_subquery(plan, schema, storage, sealed)
+        }),
+        _ => execute_exists_subquery(plan, schema, storage, child),
+    };
     eval_expr_full(
         expr,
         resolver,
@@ -186,7 +209,7 @@ fn execute_in_subquery<S: Storage>(
     schema: &Schema,
     storage: &S,
     env: EvalEnv<'_>,
-) -> Result<Vec<Value>> {
+) -> Result<Rc<InSet>> {
     let (rows, columns) = execute_plan_node(plan, schema, storage, env)?;
 
     // Check column count
@@ -197,10 +220,11 @@ fn execute_in_subquery<S: Storage>(
     }
 
     // Extract first column value from each row
-    Ok(rows
-        .into_iter()
-        .map(|row| row.into_iter().next().unwrap_or(Value::Null))
-        .collect())
+    Ok(Rc::new(InSet::new(
+        rows.into_iter()
+            .map(|row| row.into_iter().next().unwrap_or(Value::Null))
+            .collect(),
+    )))
 }
 
 /// Execute an `EXISTS(SELECT ...)` sub-plan and report whether it returned any

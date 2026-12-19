@@ -517,7 +517,8 @@ nothing on that path calls `errcode()`, and `errstart` picks a default from the 
 `ERRCODE_INTERNAL_ERROR` for anything at `ERROR` or above. `elog` isn't what causes this.
 It expands to `ereport(elevel, errmsg_internal(...))`, so an `ereport(ERROR, ...)` written
 without an `errcode()` of its own gets the same default. pglet sends the code 18.6 sends,
-and this is the only place the engine produces `XX000`. 18.6 also sends a `W`
+and this is the only `XX000` a client's input reaches; the other, an internal error, is an
+engine bug's. 18.6 also sends a `W`
 (`unnamed portal parameter $1`) with it, and pglet sends no `W` field anywhere
 (`EDGES.md` row 76).
 

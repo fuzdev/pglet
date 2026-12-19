@@ -9,7 +9,7 @@ requires `<level>` to repeat it and a non-empty section, then stamps the section
 released version under a fresh `## Unreleased` declaring a patch.
 
 ## Unreleased
-<!-- bump: patch -->
+<!-- bump: minor -->
 
 - feat: `ALTER INDEX … RENAME TO` (was `42601`), and `ALTER TABLE … RENAME TO` over an index
   (was `42809`): a `PRIMARY KEY`'s or `UNIQUE`'s constraint takes the index's new name;
@@ -27,6 +27,10 @@ released version under a fresh `## Unreleased` declaring a patch.
   suite repeats is parsed once per database
 - perf: a fork shares its base's plan cache, so a statement every fork of a migrated base
   runs (a test suite's per-test check) is parsed once rather than once per fork
+- perf: an uncorrelated subquery runs once per statement, on first use, as 18.7's
+  initPlan does (it ran once per row), and an `IN` set of integers, `text` or `uuid` is
+  hashed: an `IN (SELECT …)` in a write's `WHERE` costs one run and a lookup per row, and
+  a volatile call inside one (`(SELECT random())`) is drawn once
 - perf: a subquery's equality on an enclosing query's column probes the subquery's index
   (`EXISTS (SELECT 1 FROM g WHERE g.parent_id = p.id)`), where it scanned the table once
   per enclosing row

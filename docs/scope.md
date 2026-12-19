@@ -155,6 +155,57 @@ instead would be forged by a quoted `"a.c"` column, and would answer a bare `c` 
 `f3i("a.c", "b.c")` with `42702`, where both engines return the row, since `"a.c"` and `"b.c"` are just two
 ordinary column names.
 
+## An uncorrelated sub-plan runs once per statement
+
+18.7 runs an uncorrelated sub-plan once for the statement: a scalar one as a
+parameter-free initPlan, an `IN` as a hashed `SubPlan` or a semi-join's inner side. pglet
+runs `Expr::Subquery`, `Expr::Exists` and `Expr::InSubquery` once too, on first use, so a
+volatile call inside one is drawn once, and an `IN (SELECT …)` in a write's `WHERE` costs
+one run rather than one per row. "On first use" is pglet's, kept from when every sub-plan
+ran per row: 18.7 runs a `WHERE` sub-plan that reads no row as a one-time filter ahead of
+the scan, so over no row it still raises what it raises, and pglet does not (`EDGES.md`
+row 340).
+
+**The verdict is a plan fact**, `Correlation` on the expression, which the correlation
+re-walk sets (`planner::correlation` § The run-once proof). A sub-plan is
+`Uncorrelated` when:
+
+- every column reference the walk resolves inside it binds to a relation of a level inside
+  it. `ColumnScope::binding_relations` answers where a reference binds by the walk
+  `binding` takes, and the comparison is by relation identity (`ScopeRelation::id`), since
+  a `LATERAL` item's chain splices the join's left side in and level numbers cannot say
+  "outside". A reference whose binding is not certain counts as reading outside;
+- every column reference in the finished sub-plan was judged (`depth::for_each_node`);
+- it reads no `CteScan`: a recursive working table changes between iterations, and a
+  materialized `WITH` entry's result is left per row with it (`EDGES.md` row 319's
+  residual).
+
+Each pass of the re-walk sets the verdict again. One set over an incomplete chain stays
+sound: a reference bound inside the sub-plan binds there however far the chain grows.
+What an evaluation happened to read decides nothing: a sub-plan that reads the enclosing
+row in a branch no row takes is correlated on 18.7
+(`select/sublink_once_volatile_case_reading_outer_runs_per_row.sql`).
+
+**The memo.** `execute_with_storage` puts a fresh `SubplanMemo` on the env at each call.
+A data-modifying `WITH` entry, the `WITH` body, a `DO` statement and a locked query's
+input are calls of their own; a recursive entry's iterations share their call's, as
+18.7 keeps an initPlan across them.
+Answers are keyed by the sub-plan root's address, which is stable while the plan is
+borrowed and recurs at a cached plan's next execution, so the memo dies with the call. It
+fills on first use, the moment the sub-plan ran before, so laziness and error order
+hold (`select/sublink_once_branch_*`, `_short_circuit`, `_no_outer_row`). An error is
+never kept. A kept `IN` set (`InSet`) is hashed at its second probe when its non-NULL
+values are all integers, all `text` or all `uuid`, kinds whose equality is their value's;
+one comparison is still made per probe, for the error a mixed pair would raise.
+
+**The barrier.** The first run goes under the env sealed at the frame pushed for it
+(`EvalEnv::sealed`). A reference that a frame from the seal outward would answer makes
+`resolve_outer_slot` return `OuterSlot::Sealed`, raised as `XX000` (`Error::Internal`);
+frames pushed inside the run answer as before. The chain is kept rather than cut: a
+reference no frame claims falls back to the inner resolver's bare match, which a cut
+chain would let bind an outer qualifier's column to an inner one. Forcing every sub-plan
+to run once turns each correlated fixture into this `XX000` and none into a wrong answer.
+
 ## A grouping query's aggregates are values the scalar walk reads by node
 
 A `Plan::Aggregate` evaluates its `HAVING` predicate and its select list through the

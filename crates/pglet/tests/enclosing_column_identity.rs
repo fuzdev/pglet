@@ -41,7 +41,7 @@ fn first_sub_plan(plan: &Plan) -> &Plan {
         Expr::Alias { expr, .. } => expr.as_ref(),
         other => other,
     };
-    let Expr::Subquery { plan } = entry else {
+    let Expr::Subquery { plan, .. } = entry else {
         unreachable!("expected a scalar subquery, found {entry:?}");
     };
     plan

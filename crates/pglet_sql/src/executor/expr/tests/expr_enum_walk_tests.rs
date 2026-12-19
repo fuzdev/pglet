@@ -14,7 +14,7 @@
 //! separates that from an arm answering on its own.
 
 use super::super::enum_order::{EnumLeaves, expr_enum_with};
-use crate::planner::{BinaryOp, Expr, Literal, Plan, VariadicFunc};
+use crate::planner::{BinaryOp, Correlation, Expr, Literal, Plan, VariadicFunc};
 use crate::types::TypeOid;
 
 /// The column leaf: column `m` is `mood`, column `n` is `weather`, anything else is
@@ -71,6 +71,7 @@ fn walk_blind(e: &Expr) -> Option<String> {
 fn subquery() -> Expr {
     Expr::Subquery {
         plan: Box::new(Plan::Empty),
+        correlation: Correlation::Unproven,
     }
 }
 

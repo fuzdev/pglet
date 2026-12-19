@@ -57,7 +57,7 @@ pub use common_type::{
 };
 pub use expr::{
     AdvisoryFunc, AggregateFunc, ArgCertainty, BinaryOp, BoolContext, BoolTest, BuiltinFn,
-    ColumnSizeOrigin, Expr, ExtractField, Literal, MathFunc, OrderKey, SequenceFunc,
+    ColumnSizeOrigin, Correlation, Expr, ExtractField, Literal, MathFunc, OrderKey, SequenceFunc,
     SqlValueFunction, StringFunc, Typmod, VariadicFunc, WindowFunc, aggregate_result_type,
     aggregate_type_of, arith_result_type, binary_op_result_type, build_enum_cast,
     builtin_fn_result_type, date_trunc_result_type, deserialize_expr, enum_in_arg_parts,

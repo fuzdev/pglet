@@ -2190,9 +2190,10 @@ TYPE_FUNC_NAME keywords and parse as calls before a `(` (§ Keyword as identifie
 per row of an `ADD COLUMN` backfill, per row an `unnest(…)` next to it emits, and when the
 GIN selector declines it for a guard. It comes from the OS RNG natively and from
 `Math.random()` in the wasm build. A read-only `WITH` query that doesn't reference itself
-and whose body calls it is evaluated at each reference, and an uncorrelated subquery over
-it (`(SELECT random())`) is evaluated at each row of the query around it, where 18.6 draws
-once for each (`EDGES.md` rows 316 and 319). `setseed` isn't built, so a sequence of draws
+and whose body calls it is evaluated at each reference, where 18.6 draws once (`EDGES.md`
+row 316). An uncorrelated subquery over it (`(SELECT random())`) is drawn once for the
+statement, as on 18.6, except one reading a data-modifying or recursive `WITH` entry
+(row 319's residual). `setseed` isn't built, so a sequence of draws
 can't be repeated, and `random(min, max)` is `42883`. An index over `random()` is `42P17`,
 as on 18.6.
 

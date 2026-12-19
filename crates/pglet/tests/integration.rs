@@ -69,6 +69,7 @@ mod range_null_key;
 mod regclass_cast_target;
 mod returning_from_namespace;
 mod returning_subquery;
+mod run_once;
 mod schema_ddl;
 mod scope_relation_identity;
 mod sequence_catalog;

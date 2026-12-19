@@ -8,7 +8,9 @@ use super::binary_op::{
 use super::columns::{ColumnResolver, SimpleColumns};
 use super::compare::{boolean_context_operand, eval_not, predicate_holds};
 use super::enum_order::{operand_can_be_enum, operands_enum_order};
-use super::env::{AGGREGATE_NOT_COMPUTED, EvalEnv, OuterSlot, SubqueryExec};
+use super::env::{
+    AGGREGATE_NOT_COMPUTED, EvalEnv, InProbe, InSet, OuterSlot, SEALED_READ, SubqueryExec,
+};
 use super::math_fn::eval_math_fn;
 use super::string_fn::{eval_enum_in, eval_string_fn, eval_variadic_fn, values_common_type};
 use super::temporal_fn::eval_extract;
@@ -200,18 +202,22 @@ pub(super) fn column_declared_type<R: ColumnResolver>(
         if resolver.scope_has_table(t) {
             return resolver.column_type(Some(t), name);
         }
-        return match env.resolve_outer_slot(Some(t), name) {
+        // A declared type is the same for every row: read past a run-once seal.
+        return match env.unsealed().resolve_outer_slot(Some(t), name) {
             OuterSlot::Found(frame, i) => frame.type_at(i),
-            OuterSlot::Claimed | OuterSlot::Ambiguous => None,
+            OuterSlot::Claimed | OuterSlot::Ambiguous | OuterSlot::Sealed => None,
             OuterSlot::Unclaimed => resolver.column_type(Some(t), name),
         };
     }
     match resolver.resolve(None, name) {
         Ok(_) => resolver.column_type(None, name),
         Err(Error::AmbiguousColumn { .. }) => None,
-        Err(_) => match env.resolve_outer_slot(None, name) {
+        Err(_) => match env.unsealed().resolve_outer_slot(None, name) {
             OuterSlot::Found(frame, i) => frame.type_at(i),
-            OuterSlot::Claimed | OuterSlot::Ambiguous | OuterSlot::Unclaimed => None,
+            OuterSlot::Claimed
+            | OuterSlot::Ambiguous
+            | OuterSlot::Unclaimed
+            | OuterSlot::Sealed => None,
         },
     }
 }
@@ -318,6 +324,7 @@ fn eval_expr_typed<R: ColumnResolver>(
             expr: inner,
             plan,
             negated,
+            correlation,
         } => {
             let Some(exec_fn) = sub.in_list else {
                 // A position lent no `IN` callback cannot run the sub-plan (`EDGES.md`
@@ -332,8 +339,8 @@ fn eval_expr_typed<R: ColumnResolver>(
                     "IN subquery requires execution context".into(),
                 ));
             };
-            let set = exec_fn(plan)?;
-            if set.is_empty() {
+            let set = exec_fn(plan, *correlation)?;
+            if set.values().is_empty() {
                 return Ok(Value::Bool(*negated));
             }
             let val = eval_expr_typed(inner, resolver, row, sub, env, None)?;
@@ -466,11 +473,28 @@ fn refused_by_this_walk(expr: &Expr, sub: SubqueryExec<'_>) -> bool {
 /// evaluated left operand. The empty set is the caller's: `false` for `IN` and `true`
 /// for `NOT IN` whatever the operand, because no comparison is made.
 #[inline(never)]
-fn eval_in_subquery_node(val: &Value, set: &[Value], negated: bool) -> Result<Value> {
+fn eval_in_subquery_node(val: &Value, set: &InSet, negated: bool) -> Result<Value> {
     // Over a set with a row in it, every comparison with a NULL operand is NULL.
     if val.is_null() {
         return Ok(Value::Null);
     }
+    let set = match set.probe(val) {
+        // The comparison with any one value is legal or raises as with every other, so
+        // one is made for its error, and the hash answers the rest.
+        InProbe::Hashed {
+            found,
+            has_null,
+            first,
+        } => {
+            eval_binary_op(BinaryOp::Eq, val, first)?;
+            return Ok(match (found, has_null) {
+                (true, _) => Value::Bool(!negated),
+                (false, true) => Value::Null,
+                (false, false) => Value::Bool(negated),
+            });
+        }
+        InProbe::Scan(values) => values,
+    };
     let mut found_null = false;
     for sv in set {
         if sv.is_null() {
@@ -735,24 +759,28 @@ fn eval_expr_rest<R: ColumnResolver>(
             .aggregate
             .and_then(|value_of| value_of(expr))
             .ok_or_else(|| Error::NotImplemented(AGGREGATE_NOT_COMPUTED.into())),
-        Expr::Subquery { plan } => sub.scalar.map_or_else(
+        Expr::Subquery { plan, correlation } => sub.scalar.map_or_else(
             || {
                 Err(Error::NotImplemented(
                     "scalar subquery requires execution context".into(),
                 ))
             },
-            |exec_fn| exec_fn(plan),
+            |exec_fn| exec_fn(plan, *correlation),
         ),
         // `[NOT] EXISTS(...)`: run the sub-plan, then XOR row-presence with the
         // `negated` flag (`found ^ negated`) so `EXISTS` is true on a non-empty
         // result and `NOT EXISTS` is its negation. Always a concrete boolean.
-        Expr::Exists { plan, negated } => sub.exists.map_or_else(
+        Expr::Exists {
+            plan,
+            negated,
+            correlation,
+        } => sub.exists.map_or_else(
             || {
                 Err(Error::NotImplemented(
                     "EXISTS subquery requires execution context".into(),
                 ))
             },
-            |exec_fn| Ok(Value::Bool(exec_fn(plan)? ^ negated)),
+            |exec_fn| Ok(Value::Bool(exec_fn(plan, *correlation)? ^ negated)),
         ),
         Expr::Window { .. } => Err(Error::NotImplemented(
             "window functions must be evaluated via Window plan executor".into(),
@@ -1042,6 +1070,7 @@ fn resolve_column<R: ColumnResolver>(
             OuterSlot::Ambiguous => Err(Error::AmbiguousColumn {
                 column: name.to_string(),
             }),
+            OuterSlot::Sealed => Err(Error::Internal(SEALED_READ)),
             // The qualifier is unknown to this scope and to every outer frame. A
             // single-table-identity resolver raises `42P01` (missing FROM-clause
             // entry); a no-identity one (`ORDER BY` / VALUES) bare-matches.
@@ -1062,6 +1091,7 @@ fn resolve_column<R: ColumnResolver>(
                 OuterSlot::Ambiguous => Err(Error::AmbiguousColumn {
                     column: name.to_string(),
                 }),
+                OuterSlot::Sealed => Err(Error::Internal(SEALED_READ)),
                 OuterSlot::Claimed | OuterSlot::Unclaimed => Err(inner),
             },
         }

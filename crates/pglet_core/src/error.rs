@@ -439,12 +439,20 @@ pub enum Error {
     /// anything at `ERROR` or above to `ERRCODE_INTERNAL_ERROR`. `elog` is not what
     /// decides that — it expands to `ereport(elevel, errmsg_internal(...))`, so an
     /// `ereport(ERROR, …)` carrying no `errcode()` of its own lands on the same default.
-    /// pglet reproduces the code 18.6 sends rather than choosing a tidier one — this is
-    /// the engine's only `XX000` producer. 18.6 also
+    /// pglet reproduces the code 18.6 sends rather than choosing a tidier one, and this is
+    /// the only `XX000` a client's input reaches ([`Self::Internal`] is an engine bug's).
+    /// 18.6 also
     /// sends a `W` (`unnamed portal parameter $1`) with it; pglet sends no `W` field
     /// anywhere, which is [`Self::InvalidJson`]'s standing omission too (`docs/errors.md`).
     #[error("unsupported jsonb version number {version}")]
     UnsupportedJsonbVersion { version: u8 },
+
+    /// An engine invariant found broken at run time, raised rather than answered with a
+    /// value that might be wrong: SQLSTATE `XX000` (`internal_error`), the code 18.6's
+    /// `elog(ERROR, …)` sends for its own. No input should reach one; a report of one
+    /// is a pglet bug.
+    #[error("internal error: {0}")]
+    Internal(&'static str),
 
     /// A binary value's reader asked for more bytes than its buffer holds, through one
     /// of 18.6's multi-byte message readers — `pq_getmsgbytes`, or `pq_copymsgbytes`,
@@ -2063,7 +2071,7 @@ impl Error {
             Self::CannotConvertType { .. } => "42846", // cannot_coerce
             Self::InvalidEnumValue { .. } => "22P02", // invalid_text_representation
             Self::InvalidJson => "22P02",         // invalid_text_representation
-            Self::UnsupportedJsonbVersion { .. } => "XX000", // internal_error
+            Self::UnsupportedJsonbVersion { .. } | Self::Internal(_) => "XX000", // internal_error
             Self::InsufficientDataLeft | Self::NoDataLeft => "08P01", // protocol_violation
             Self::IncorrectBinaryParamFormat { .. }
             | Self::ArrayElementLengthInvalid
