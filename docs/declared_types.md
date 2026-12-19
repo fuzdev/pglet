@@ -318,9 +318,11 @@ Four arms still hold a rule the other walk has no counterpart for. Each was
   row 55's residual in `EDGES.md`. Refusing a caller isn't the same as merging an arm;
 - `abs`'s bare-literal carve-out, in the executor walk, pinned at `abs(NULL)`;
 - arithmetic's `text`-left divert, in the executor walk, pinned at `NULL + 1`;
-- `^`'s short-circuit of any half-unknown operand pair to `float8`, in the **planner**
-  walk, where the executor walk always folds through `numeric_family_result`. It's pinned
-  at `NULL ^ n`, and it's row 54's third member.
+- `^`'s short-circuit of a half-untyped operand pair to `float8`, in the **planner**
+  walk, where the executor walk always folds through `numeric_family_result`. Both walks
+  first read 18.6's resolution of an `unknown` operand (`unknown_operand_result_type`), so
+  `NULL ^ n` and `n ^ $1` are `numeric` on both; the short-circuit is left to an operand
+  only computed to no type, `COALESCE(NULL, NULL) ^ n`, which is row 54's open band.
 
 `executor::walker_pins` pins the current answers on both sides of that line, merged and
 unmerged alike.

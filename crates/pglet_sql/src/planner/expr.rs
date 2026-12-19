@@ -2435,6 +2435,88 @@ pub fn arith_result_type(op: BinaryOp, l: TypeOid, r: TypeOid) -> Option<TypeOid
         .or_else(|| int_width_result(l, r))
 }
 
+/// The type 18.6 resolves an `unknown` operand of the arithmetic operator `op` to,
+/// beside an operand of type `t`.
+///
+/// That is the operator `t op t` where one exists, else the one candidate the
+/// resolution leaves; `None` where it refuses (`float8 % unknown`
+/// is `42883`, `date + unknown` `42725`) or pglet has no rule. `unknown_on_right` is
+/// the unknown's side: an interval divides by a number, and nothing divides by one
+/// here.
+///
+/// One rule for every reader of an unknown operand: the parameter inference types a
+/// `$N` by it, and the declared-type walkers type the operator over a `$N` or an
+/// untyped `NULL` by it ([`unknown_operand_result_type`]), so a parameter is bound at
+/// the type its operator is declared over.
+#[must_use]
+pub const fn unknown_operand_type(
+    op: BinaryOp,
+    t: TypeOid,
+    unknown_on_right: bool,
+) -> Option<TypeOid> {
+    use TypeOid::{
+        Date, Float4, Float8, Int2, Int4, Int8, Interval, Numeric, Time, Timestamp, Timestamptz,
+    };
+    match (op.operator_form(), t) {
+        (BinaryOp::Pow, Numeric) => Some(Numeric),
+        (BinaryOp::Pow, Int2 | Int4 | Int8 | Float4 | Float8) | (BinaryOp::Mul, Interval) => {
+            Some(Float8)
+        }
+        (BinaryOp::Mod, Int2 | Int4 | Int8 | Numeric)
+        | (
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div,
+            Int2 | Int4 | Int8 | Numeric | Float4 | Float8,
+        )
+        | (BinaryOp::Sub, Timestamptz | Timestamp | Time | Date)
+        | (BinaryOp::Add | BinaryOp::Sub, Interval) => Some(t),
+        (BinaryOp::Add, Timestamptz | Timestamp | Time) => Some(Interval),
+        (BinaryOp::Div, Interval) if unknown_on_right => Some(Float8),
+        _ => None,
+    }
+}
+
+/// Whether `expr` is an operand 18.6 holds as `unknown`: an untyped `NULL`, an
+/// undeclared `$N`, or a `$N` bound `NULL` (which is the parameter, not a value of a
+/// type). A string literal is `unknown` there too and isn't read so here.
+const fn is_unknown_operand(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Literal(Literal::Null) | Expr::Parameter { .. } | Expr::Bound(Value::Null)
+    )
+}
+
+/// The result type of the arithmetic operator `op` with one operand `unknown`, as 18.6
+/// resolves it ([`unknown_operand_type`]).
+///
+/// `real * NULL` is `real`, `numeric ^ NULL` `numeric`, `date - NULL` an `integer`. `None` where
+/// neither or both operands are unknown, or the rule has no answer, and the walker
+/// keeps its own fallback. Both declared-type walkers read it first (`EDGES.md`
+/// row 54), each passing its own operand types; the unknown side's is ignored.
+#[must_use]
+pub fn unknown_operand_result_type(
+    op: BinaryOp,
+    left: &Expr,
+    right: &Expr,
+    left_type: Option<TypeOid>,
+    right_type: Option<TypeOid>,
+) -> Option<TypeOid> {
+    let (l, r) = match (is_unknown_operand(left), is_unknown_operand(right)) {
+        (true, false) => {
+            let r = right_type?;
+            (unknown_operand_type(op, r, false)?, r)
+        }
+        (false, true) => {
+            let l = left_type?;
+            (l, unknown_operand_type(op, l, true)?)
+        }
+        _ => return None,
+    };
+    match op.operator_form() {
+        BinaryOp::Pow => Some(pow_result_type(numeric_family_result(l, r))),
+        op => arith_result_type(op, l, r),
+    }
+}
+
 /// Result type of `^`, given the numeric-family promotion of its operands.
 ///
 /// Postgres registers exactly two exponentiation operators — `^(float8, float8)` and
@@ -4643,7 +4725,9 @@ impl Expr {
             // the eval walks call it directly, so a rule added here would not reach
             // them — the invariant is stated on the function.
             Self::BinaryOp { left, op, right } => {
-                binary_op_result_type(*op, operand(left), operand(right))
+                let (lt, rt) = (operand(left), operand(right));
+                unknown_operand_result_type(*op, left, right, lt, rt)
+                    .or_else(|| binary_op_result_type(*op, lt, rt))
             }
             Self::Negate(inner) | Self::UnaryPlus(inner) => operand(inner),
             Self::Not(_) => Some(TypeOid::Bool),

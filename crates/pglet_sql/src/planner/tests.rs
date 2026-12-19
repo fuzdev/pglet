@@ -2817,14 +2817,11 @@ fn an_unknown_branch_takes_its_folds_target_and_an_unknown_operand_no_type() {
         );
     }
     // A `$N` operand is typed from its sibling, as the parameter inference types it, so
-    // the column is certain and an aggregate over it exact, as on 18.6 — but beside a
-    // `date`, whose difference the inference leaves untyped (`EDGES.md` row 341).
+    // the column is certain and an aggregate over it exact, as on 18.6.
     let sql = "SELECT i + $1, $1 * f, b - $1, n / $1, d - $1, COALESCE(n * $1, n), \
                COALESCE(i, f + $1), greatest(i + $1, i), CASE WHEN k > 0 THEN f * $1 ELSE f END, \
                ARRAY[i + $1, i] FROM t";
-    let mut want = [true; 10];
-    want[4] = false;
-    assert_eq!(certain_flags(&schema, sql), want, "{sql}");
+    assert_eq!(certain_flags(&schema, sql), [true; 10], "{sql}");
     let sql = "SELECT avg(COALESCE($1, i + 0)), avg(i + $1), sum($1 * b), \
                sum(COALESCE(b * $1, b)) FROM t";
     let types: Vec<TypeOid> = plan_select(&schema, sql)

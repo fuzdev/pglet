@@ -331,12 +331,12 @@ inside a table.
 | 308 | a FROM-clause `unnest` over an `ARRAY[…]` constructor in a statement's own `FROM`, its elements of differing types or one an untyped constant — `unnest(ARRAY[1, 2.5])`, `unnest(ARRAY[NULL::int, '7'])` | the **first element's** type over the elements as written — `integer` over `2.5`, and over a `text` `7` | the elements' common type, each converted to it | **silent** — a value under another type's declaration on both legs; the loud members are in the bullet | — a faithful fixture is red; the `avg` is pinned by `engine_subqueries::a_relations_column_stays_uncertain_where_its_definition_was_not_typed` | does not resolve a FROM |
 | 309 | a **bare reference** to a `JOIN … USING` column merged from columns of different types — `SELECT k FROM a JOIN b USING (k)` over an `integer` and a `bigint` `k` | the **left** side's type over the merged value — `23` over `5000000000` | the sides' common type, `20` | **silent** — both legs; the `*` spelling declares the common type | — a faithful fixture is red | declared at the left side's type |
 | 313 | a FROM `unnest` in a subquery whose argument is an enclosing query's column written bare, or qualified by an alias, a derived table's name or a `WITH` query's — `(SELECT max(u) FROM unnest(arr) u)` | the item's column declared `text` (`25`) over the element type's values — `25` over `20` — or, where the qualifier is also another table's name, at that table's column type (`23` over `y`); a comparison, a fold or an assignment that reads the declaration refused `42883` / `42804` | the element type — `23` over `20` | **silent** — a value under another type's declaration, which `pg` hands back as the string `'20'`; loud where a gate reads it (`u = 30`, `COALESCE(…, 0)`, a `UNION`, an `INSERT` into an `integer` column) | — a faithful fixture is red | types each argument with no relation in scope |
-| 54 | the two walks' unknown-operand fallbacks splitting at the **arithmetic** seam (a `text` left operand, a `float4`, `^` over a `numeric`); the multi-operand seam (`COALESCE`/`CASE`/`ARRAY[…]`, the variadics) is closed | the simple-query `RowDescription` and `Describe` disagree — `23`/`20` against `25`, `701` against `700`, `1700` against `701` | `42883` for the `text`-left member; `700` and `1700`, on both legs, for the other two | silent — over the wire the value is NULL on every arithmetic spelling, so only the OID differs; in the embed a bound number gives the operator a value (the bullet) | — no fixture can hold the arithmetic members; `executor::walker_pins` pins all three with their controls. The multi-operand seam is closed by `select/{coalesce,case,variadic,array}_untyped_first_*` | The arithmetic unknown-operand fallback splits three ways |
+| 54 | the two walks' unknown-operand fallbacks splitting at the **arithmetic** seam over a `text` left operand, or an operand only computed to no type (`f4 + COALESCE(NULL, NULL)`); a `float4`, `^` over a `numeric` and the temporal differences beside a `NULL` or `$N` are closed | the simple-query `RowDescription` and `Describe` disagree — `23`/`20` against `25`, `701` against `700` | `42883` | silent — over the wire the value is NULL on every arithmetic spelling, so only the OID differs | — no fixture can hold the open members; `executor::walker_pins` pins them. The closed ones: `arithmetic/unknown_operand_*`, `params/arith_param_{numeric_pow,temporal_difference}`; the multi-operand seam by `select/{coalesce,case,variadic,array}_untyped_first_*` | The arithmetic unknown-operand fallback splits three ways |
 | ~~55~~ | **closed** — `unnest(<a non-array>)` in a **query** position — a projection, `RETURNING`, `ORDER BY`, a `WHERE`, an `UPDATE … SET` right-hand side, a set-op arm, a CTE, an untaken `CASE`/`COALESCE` branch | **closed** — `42883 function unnest(<type>) does not exist`, at plan time, arriving at `Parse` as 18.6's does; the residual (`unnest(tx \|\| 'a')`) answers `(0 rows)` | `42883 function unnest(<type>) does not exist`, in parse analysis, at `Parse` | closed class, one silent residual — an argument the gate's reader cannot type is `(0 rows)` until evaluation reaches the leaf, then `0A000` — and the bullet's loud ones: arity, and the DDL positions' `0A000` against `42883` | nine fixtures — `select/unnest_projection_non_array_*_loud.sql`, `select/unnest_non_array_*_loud.sql` and the two precedence ones; `executor::walker_pins`'s cell F pins the residual's arms | A query-position `unnest` of a non-array was the same seam under a different arm |
 | ~~57~~ | **closed** — a `$N` whose type parse analysis cannot determine — `WHERE $1 IS NULL`, `count($1)`, `($1 IS NULL OR c = $1)` | `42P18` / `42P08` before any value is bound, at `Parse` on the native server | `42P18 could not determine data type of parameter $1`; `42P08` where a later occurrence types it | closed — the shapes still accepted or newly refused are row 276 | `params/undetermined_param_*`; `undetermined_param.rs`, the server's `Parse` test, the wasm and npm suites | cannot determine a parameter's type |
 | 276 | a null test (or `"any"` argument) ahead of the occurrence typing its parameter, where the plan cannot time them — a B-tree-lifted conjunct, a set operation's side, an `INSERT` row's or `SET` list's bare entry; a parameter typed only by an unmodelled OID; the refusal's rank | accepted; `42P18` where the typing is unseen; the refusal ahead of an error raised at execution | `42P08`; answers where the typing is unseen; the other error | **silent** — accepted where 18.6 refuses, the index members on the accelerated build only; **loud** where the typing is unseen (refused where 18.6 answers) and for the rank members (another SQLSTATE) | — no fixture: pglet answers where 18.6 errors, and `@profile-lock` cannot hold a profile-divergent member | The order of two occurrences is not always kept |
 | 183 | a `$N` whose type 18.6 takes from the other operand of `IN (…)`, `= ANY (ARRAY[…])`, `IN (SELECT …)` or `AT TIME ZONE`, or from an `IS TRUE` test — `SELECT $1 IN (1, 2)` | `ParameterDescription` OID `0`; a text `Bind` of `1` then answers `42883 text = integer` (`0A000` for `AT TIME ZONE`) | the other side's type (`23`, `20`, `1184`, `16`), and the answer | silent in the report, loud on the value path where the list is typed | — none | takes its type from the other operand |
-| 341 | a `$N` operand of an arithmetic operator beside a `real` (`r * $1`), in `numeric ^ $1` or a temporal difference (`d - $1`), beside an operand nesting more than six operators, or in a pair 18.7 refuses at `Parse` — two unknown operands (`$1 + $2`), `date + $1`, `float8 % $1`, `$1 / interval` | untyped (`ParameterDescription` OID `0`), refused at execute: `42804 operator + requires numeric operands`, `42883` for the `%` | `real`, the operand's type, and the deep operand's; `42725 operator is not unique` (`42883` for `%` and `/`) at `Parse` | loud — another code, at another step; through the wasm binding the `real` member is decoded by its JS type (row 288) | — none; the harness binds with the OIDs the server reports | types a parameter across an arithmetic operator |
+| 341 | a `$N` operand of an arithmetic operator beside an operand nesting more than six operators, or in a pair 18.7 refuses at `Parse` — two unknown operands (`$1 + $2`), `date + $1`, `float8 % $1`, `$1 / interval` | untyped (`ParameterDescription` OID `0`), refused at execute: `42804 operator + requires numeric operands`, `42883` for the `%` | the deep operand's type; `42725 operator is not unique` (`42883` for `%` and `/`) at `Parse` | loud — another code, at another step | — none; the harness binds with the OIDs the server reports | types a parameter across an arithmetic operator |
 | ~~345~~ | **closed** — a `$N` only a read-only `WITH` query the statement never reads holds — `WITH x AS (SELECT $1::jsonb AS a) SELECT 1` | was not counted (native `08P01` at `Bind`; the wasm binding refusing an object or array); now counted and typed from the query | counted and typed from the CTE (`{jsonb}`), the value read through that type | closed | `params/unread_cte_param_*`; `pglet_wasm_test.ts`'s unread-`WITH` test | counted no parameter of an unread `WITH` query |
 | 184 | an operator 18.6 resolves and pglet implements nothing for — `1 & 1`, `5 # 3`, `1 \| 2`, `jsonb #- '{a}'`, `jsonb @? '$.a'`, `@@`, prefix `~ 5`, `<->`, and `U&"x"`, whose `&` is now an operator rather than a name | `42883 operator does not exist: <left> <op> <right>`, at the statement's analysis | the operator's answer (`1`, `6`, `3`, `{}`, `t`, `t`, `-6`, `1.41…`) — and for `U&"x"` the identifier `x` | loud — an error where 18.6 answers | `operators/generic_operator_*.sql` (the refusal, its message, the prefix form and the trailing-sign rules) | operator pglet implements nothing for |
 | ~~58~~ | **closed** — a `sum`/`min`/`max` whose argument the executor walk types `text`, over a FROM whose relations are **all zero-column**, and any aggregate over the column such a projection emits | **closed** — the simple leg declared `701` over a `text` value against `Describe`'s `25`, and an enclosing aggregate's gate read that guess, so `sum`/`avg` answered one NULL row | `25` on both legs; `42883 function sum(text) does not exist` for the enclosing aggregate | closed — the residual is not this arm's: `sum(NULL)`/`avg(NULL)` answer a NULL row against 18.6's `42725`; `sum('abc')` is `42883` | `select/zero_column_relation_aggregate_declared_types.sql` + `select/zero_column_relation_sum_over_text_loud.sql`, and `executor::walker_pins`'s merged cell C | A zero-column relation reached an arm recorded dead |
@@ -10559,6 +10559,24 @@ inside a table.
   directions: members 2 and 3 are exactly that shape and split, and member 1 has no
   un-inferable operand at all.
 
+  **Members 2 and 3 are closed, with an agree-wrong beside them.** Both walks now read
+  18.6's resolution of an `unknown` operand first (`planner/expr.rs`'s
+  `unknown_operand_result_type`, over the rule `unknown_operand_type` the parameter
+  inference also reads): beside an untyped `NULL`, an undeclared `$N` or a `$N` bound
+  `NULL`, the operator is typed as `T op T` or the one candidate left. So `f4 + NULL` is
+  `700` and `NULL ^ n` `1700` on both legs, and the temporal differences both walks had
+  declared as the operand's own type — `d - NULL` `1082` and `ts - NULL` `1184`, where
+  18.6 says `23` and `1186` — answer 18.6's on both legs too
+  (`arithmetic/unknown_operand_*`, red on revert on the leg each member split). What
+  stays open is what the rule does not reach: member 1 (a real `text` is no `unknown`);
+  an operand only *computed* to no type, `f4 + COALESCE(NULL, NULL)` and
+  `COALESCE(NULL, NULL) ^ n`, still splitting as below (18.6 refuses both `42883`); a
+  string literal, which 18.6 holds as `unknown` and the rule doesn't read (not measured
+  here); and the `%`
+  band's over-acceptance, which the rule leaves alone (`f4 % NULL` is `42883` on 18.6
+  and has no answer in it). The members below are the record as measured before the
+  close.
+
   1. **A genuinely `text` left operand.** The executor walk cannot tell a real `text` from
      its own placeholder, so its fallback diverts to the right operand. Over
      `t(b BIGINT, tx TEXT)` **empty**, `SELECT tx + 1 FROM t` declares `23` on the
@@ -10633,7 +10651,7 @@ inside a table.
   green on the other, and `-- @no-declared-types:` waives both legs by design. All three
   members and their controls are pinned by `executor::walker_pins`. The right close is
   18.6's own answer per member — a `42883` for the first, the surviving operand's type for
-  the other two.
+  the other two, which is how members 2 and 3 closed.
 
   **A fourth split at the same seam was live the whole time under a note saying it was
   not, and it is now closed.** The multi-operand cells — `COALESCE`, `CASE`,
@@ -23064,8 +23082,8 @@ inside a table.
   reserving the word in the lexer, which every place that reads it as a word then has to
   take as the keyword. No fixture: a faithful one is red.
 
-- **341 · pglet types a parameter across an arithmetic operator, but where its own
-  declared types disagree, beside a deep operand, and in the pairs 18.7 refuses.** 18.7 resolves `unknown op T` to `T op T` where that operator
+- **341 · pglet types a parameter across an arithmetic operator, but beside a deep
+  operand and in the pairs 18.7 refuses.** 18.7 resolves `unknown op T` to `T op T` where that operator
   exists, else to the one candidate left, and refuses the pair at `Parse` where none or
   several are left. pglet had no rule there, so every `$N` beside an arithmetic operator
   was untyped: the native server read a bound value as text and refused it `42804`, and
@@ -23074,12 +23092,13 @@ inside a table.
   a = $1 * 0` and `INSERT … VALUES ($1 * 0)` each left `$1` untyped where 18.7 reports
   `{integer}` and answers.
 
-  **What closed the class.** `param_types.rs`'s `arithmetic_param_type` holds 18.7's
+  **What closed the class.** `planner/expr.rs`'s `unknown_operand_type` holds 18.7's
   answers for `+ - * / % ^` and the `mod` / `power` / `pow` spellings: beside a number
-  type `T` other than `real` the parameter is `T` (`%` only beside an exact one), `^`
-  beside an integer or a `double precision` is `double precision`; `timestamptz`,
-  `timestamp` and `time` `+ $1` are `interval`, `interval ± $1` `interval`, `interval *
-  $1` and `interval / $1` `double precision`. The other operand's type is the one the
+  type `T` the parameter is `T` (`%` only beside an exact one), `^` beside a `numeric`
+  is `numeric` and beside any other number `double precision`; `timestamptz`,
+  `timestamp` and `time` `+ $1` are `interval` and `- $1` their own type, `date - $1` is
+  `date`, `interval ± $1` `interval`, `interval * $1` and `interval / $1` `double
+  precision`. The other operand's type is the one the
   comparison rule already reads (a column, a literal — `2147483648` `bigint`, `1.5` `numeric` — a cast, a scalar subquery,
   an aggregate, a nested operator). The coercion pass's computed reach reads the
   operator over a bare `$N` beside a typed operand as `T op T`, so a fold around it is
@@ -23090,18 +23109,18 @@ inside a table.
   increment) but for row 324's `22P02` for an integer out of range, which now reaches
   `SELECT $1 + 1` bound `2 ** 63` through the npm package too (18.7 `22003`).
 
-  **Open: where the declared-type walkers disagree with 18.7.** 18.7 types `r * $1`
-  over a `real` `r` as `real`, `n ^ $1` over a `numeric` as `numeric`, and `ts - $1`,
-  `d - $1` as the operand's own type (the difference is then an `interval` or an
-  `integer`). Here the parameter stays untyped, because the declared-type walkers read
-  `real op unknown` as `double precision` and the planner walker `numeric ^ unknown` as
-  `double precision` (row 54's members), and `d - unknown` as a `date`; a parameter bound
-  at 18.7's type would hand a value of another type under that declaration. Measured:
-  `COALESCE(w * $1, w)` declared `double precision` over `real` values through the embed,
-  which `undetermined_param`'s fold test refused, and `n ^ $1` refused by tokio-postgres
-  (`error deserializing column`) over the wire. Closing these means typing a `$N` operand
-  on both walkers, row 54's own rung. Until then the native server refuses a bound value
-  `42804` and the wasm binding decodes it by its JS type, as before.
+  **Closed with row 54: where the declared-type walkers disagreed with 18.7.** `r * $1`
+  over a `real`, `n ^ $1` over a `numeric`, and `ts - $1`, `d - $1`, `tm - $1` were left
+  untyped at first, because the walkers read `real op unknown` as `double precision`,
+  the planner walker `numeric ^ unknown` as `double precision`, and the differences as
+  the operand's type, so a parameter bound at 18.7's type handed a value of another
+  type under that declaration. Both walkers now read the same rule, so these are typed
+  and declared as on 18.7 (`real`, `numeric`, `interval`, `integer`):
+  `params/arith_param_{numeric_pow,temporal_difference}`, and the wasm suite's
+  arithmetic test for `real`, which no `@param` token binds. Through the npm package
+  `n ^ $1` bound a fraction is now `0A000` (a non-integer `numeric` exponent is
+  unimplemented, `docs/compatibility.md` § NUMERIC / DECIMAL), where it was decoded as a float and
+  answered.
 
   **Open: a deep sibling.** The other operand is read only where it nests at most six
   arithmetic operators on any path (`param_types.rs`'s `arithmetic_within`), since each

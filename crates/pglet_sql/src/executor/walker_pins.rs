@@ -25,8 +25,8 @@
 //! family, the projection-position
 //! `unnest(<non-array>)` split — whose direct-column and literal spellings are now
 //! refused `42883` at plan time, leaving a *computed* argument as what reaches it (cell
-//! F) — and the arithmetic-unknown family (`<text> + <int>`,
-//! `<real> + NULL`, `NULL ^ <numeric>`). The rest are pinned as facts about the *arms*,
+//! F) — and the arithmetic-unknown family, whose one live member left is a `text` left
+//! operand (`<text> + <int>`). The rest are pinned as facts about the *arms*,
 //! and reachability is a per-cell question each test answers only as far as it has been
 //! measured. Silence about a cell here is not a
 //! claim that nothing reaches it, and cell C is the measured cost of reading it as one:
@@ -193,8 +193,8 @@ fn w2(expr: &Expr, schema: &Schema, scope: TypeScope<'_>) -> Option<TypeOid> {
 ///
 /// The three numeric columns are here for cell K alone. `n` and `f4` are the two types
 /// whose arithmetic promotion against an un-inferable operand is not the type itself,
-/// which is what makes that cell's two live divergences reachable; `f8` is the control
-/// that says `f4` reaches one of them for its *width* and not for being a float.
+/// which is what made that cell's two closed divergences reachable; `f8` is the control
+/// that says `f4` reached one of them for its *width* and not for being a float.
 fn schema_t() -> Schema {
     let mut schema = Schema::new();
     let p = parse(
@@ -1116,66 +1116,29 @@ fn the_recorded_abs_residual_family_splits_the_two_walks() {
     }
 }
 
-/// **Cell K** — the arithmetic unknown-operand fallback. The seam map recorded it as
-/// "coincides on every constructed shape"; that is false, and it was false of shapes
-/// both engines accept and answer.
+/// **Cell K** — the arithmetic unknown-operand fallback.
 ///
-/// Three spellings split, by three different mechanisms, and the mechanism is what says
-/// which operand type reaches each. Two covering sentences stood here in place of that
-/// and both were false: the doc's "the two fallbacks coincide whenever exactly one
-/// operand is un-inferable" (members 2 and 3 are exactly that shape and split), and the
-/// test's own name, `…_coincide_except_over_a_real_text_operand`, which asserted that
-/// member 1 was the only one.
+/// An operand 18.6 holds as `unknown` — an untyped `NULL`, a `$N` — is resolved there by
+/// the operator: `T op T` where it exists, else the one candidate left. Both walks read
+/// that rule first (`unknown_operand_result_type`), so the two members that split them
+/// in opposite directions now agree at 18.6's answer on both:
 ///
-/// 1. **A genuinely `text` left operand** (`+ - * / %`). W1 cannot tell a real `text`
-///    apart from its own un-inferable placeholder, so its `if left == Text { right }`
-///    fallback hands the answer to the right operand; W2 keeps the left. Live: over
-///    `t(b BIGINT, tx TEXT)` **empty**, `SELECT tx + 1 FROM t` answers zero rows
-///    declaring `int4` on the simple-query `RowDescription` against `Describe`'s `text`,
-///    and `SELECT tx + b FROM t` `int8` against `text`, where 18.6 refuses
-///    `42883 operator does not exist: text + integer` / `text + bigint`. With a row
-///    pglet raises its own `42804` (loud, wrong code), so this member is bounded to the
-///    empty table. The **order** is the control: `1 + tx` and `b + tx` agree at `int4`
-///    and `int8` on both walks, because W1's fallback only diverts when the *left* is
-///    `Text`.
-/// 2. **A `float4` operand beside an un-inferable one** (`+ - * / %`). Nothing to do
-///    with `text`: W1 reaches `arith_result_type`, whose `numeric_family_result`
-///    promotes `float4` mixed with anything else to `float8`, and its placeholder
-///    `Text` is that "anything else"; W2's `(Some, None) ⇒ lt` keeps `float4`. Live and
-///    **not** bounded to an empty table — over `t(f4 REAL)` with a row,
-///    `SELECT f4 + NULL FROM t` declares `701` on the simple leg against `Describe`'s
-///    `700`, where 18.6 says `700` on both. `float4` is the only type this reaches,
-///    which the controls say — each `701`, `1700`, `20`, `700` on both walks here and on
-///    both legs of 18.6: `f8 + NULL`, `n + NULL`, `b + NULL`, `f4 + f4`.
-/// 3. **`^` against a `numeric` operand.** A third spelling again: W1 always folds
-///    through `numeric_family_result` — and `numeric_family_result(Text, Numeric)` is
-///    `numeric`, so W1 is **accidentally right** — while W2 short-circuits any
-///    `(None, Some)` or `(Some, None)` pair to `float8`. Live and unbounded: over
-///    `t(n NUMERIC)` with a row, `SELECT NULL ^ n FROM t` and `SELECT n ^ NULL FROM t`
-///    both declare `1700` on the simple leg against `Describe`'s `701`, where 18.6 says
-///    `1700` on both. `numeric` is the only type this reaches, because
-///    `pow_result_type` answers `float8` to every other promotion: `NULL ^ 1` and
-///    `f4 ^ NULL` are `701` on both walks and both engines.
+/// - **A `float4` beside an unknown** (`+ - * /`, either side): `real`. W1 once promoted
+///   it to `float8` through its `text` placeholder, W2 kept it.
+/// - **`^` against a `numeric`**: `numeric`. W2 once short-circuited any one-sided pair
+///   to `float8`, W1 was right by accident.
+/// - **A temporal difference** (`date`, `timestamptz`, `time` less an unknown): the
+///   operand's own difference, an `integer` or an `interval`, where both walks once
+///   kept the operand's type — an agree-wrong no split could show.
 ///
-/// Members 2 and 3 point **opposite ways** — the executor walk is wrong in one and the
-/// planner walk in the other — which is the load-bearing fact for the ladder: no rung
-/// may adopt one walker's cell-K rule wholesale, because either choice ships a
-/// divergence that is correct today on the other leg.
-///
-/// None of the three can be pinned by a green fixture, and members 2 and 3 were measured
-/// rather than argued: a candidate `SELECT f4 + NULL` fixture is red on the **text**
-/// declared leg (`Postgres oid=700 vs pglet oid=701`) and a candidate `SELECT NULL ^ n`
-/// one is red on the **extended** leg (`Postgres oid=1700 vs pglet oid=701`), each green
-/// on the other leg; a `@no-declared-types:` opt-out waives both legs by design, so it
-/// would assert nothing about the OIDs at all. Member 1 is out for a different reason,
-/// the same one cell F is out for: 18.6 refuses the statement and pglet answers rows, so
-/// the fixture is red on the values before a declared type is compared, and
-/// `@expect-error` cannot hold it either. All three are recorded in `EDGES.md`. The right close
-/// for each is 18.6's own answer — a `42883` for
-/// member 1, the surviving operand's type for members 2 and 3 — which is this cell's own
-/// rung.
+/// Member 1 is still a split: **a genuinely `text` left operand** (`tx + 1`) is no
+/// unknown, so the rule doesn't reach it, and W1, which can't tell a real `text` from its
+/// own placeholder, hands the answer to the right operand where W2 keeps the left; 18.6
+/// refuses it `42883`. A computed un-inferable operand (`COALESCE(NULL, NULL)`) is no
+/// unknown either and keeps each walk's own fallback, as does a pair the rule has no
+/// answer for (`f4 % NULL`, `42883` on 18.6).
 #[test]
-fn arithmetic_over_an_unknown_operand_splits_on_a_text_left_a_float4_and_a_numeric_pow() {
+fn arithmetic_over_an_unknown_operand_agrees_on_both_walks_but_for_a_text_left() {
     let schema = schema_t();
     let columns = input_columns();
     let projection = ProjectionScope::new(&columns, &INPUT_NAMES, Some("t"));
@@ -1185,9 +1148,9 @@ fn arithmetic_over_an_unknown_operand_splits_on_a_text_left_a_float4_and_a_numer
         op,
         right: boxed(right),
     };
+    let param = || Expr::Parameter { index: 1 };
 
-    // The agreeing shapes: with no real operand type in play, the two fallbacks land on
-    // the same answer.
+    // With no real operand type in play, the two fallbacks land on the same answer.
     assert_no_input(
         "NULL + 1",
         &arith(lit_null(), BinaryOp::Add, lit_int(1)),
@@ -1201,7 +1164,7 @@ fn arithmetic_over_an_unknown_operand_splits_on_a_text_left_a_float4_and_a_numer
         Some(TypeOid::Float8),
     );
 
-    // 1 — a real `text` left operand, and the reverse order as its control.
+    // 1 — a real `text` left operand still splits, and the reverse order is its control.
     let text_plus_int = arith(col("tx"), BinaryOp::Add, lit_int(1));
     assert_eq!(w1(&text_plus_int, projection), TypeOid::Int4);
     assert_eq!(w2(&text_plus_int, &schema, catalog), Some(TypeOid::Text));
@@ -1215,21 +1178,49 @@ fn arithmetic_over_an_unknown_operand_splits_on_a_text_left_a_float4_and_a_numer
     assert_eq!(w1(&bigint_plus_text, projection), TypeOid::Int8);
     assert_eq!(w2(&bigint_plus_text, &schema, catalog), Some(TypeOid::Int8));
 
-    // 2 — `float4` beside an un-inferable operand, in both orders, with the rest of the
-    // numeric family as the controls that say `float4` is the only type reaching it.
-    for (label, expr) in [
-        ("f4 + NULL", arith(col("f4"), BinaryOp::Add, lit_null())),
-        ("NULL + f4", arith(lit_null(), BinaryOp::Add, col("f4"))),
-        ("f4 * NULL", arith(col("f4"), BinaryOp::Mul, lit_null())),
-    ] {
-        assert_eq!(w1(&expr, projection), TypeOid::Float8, "W1 over {label}");
-        assert_eq!(
-            w2(&expr, &schema, catalog),
-            Some(TypeOid::Float4),
-            "W2 over {label}"
-        );
-    }
+    // 2, 3 and the temporal differences — both walks at 18.6's answer, over a `NULL` and
+    // a `$N` alike, with the rest of the numeric family as controls.
     for (label, expr, want) in [
+        (
+            "f4 + NULL",
+            arith(col("f4"), BinaryOp::Add, lit_null()),
+            TypeOid::Float4,
+        ),
+        (
+            "NULL + f4",
+            arith(lit_null(), BinaryOp::Add, col("f4")),
+            TypeOid::Float4,
+        ),
+        (
+            "f4 * $1",
+            arith(col("f4"), BinaryOp::Mul, param()),
+            TypeOid::Float4,
+        ),
+        (
+            "$1 / f4",
+            arith(param(), BinaryOp::Div, col("f4")),
+            TypeOid::Float4,
+        ),
+        (
+            "NULL ^ n",
+            arith(lit_null(), BinaryOp::Pow, col("n")),
+            TypeOid::Numeric,
+        ),
+        (
+            "n ^ $1",
+            arith(col("n"), BinaryOp::Pow, param()),
+            TypeOid::Numeric,
+        ),
+        (
+            "ts - NULL",
+            arith(col("ts"), BinaryOp::Sub, lit_null()),
+            TypeOid::Interval,
+        ),
+        (
+            "$1 - ts",
+            arith(param(), BinaryOp::Sub, col("ts")),
+            TypeOid::Interval,
+        ),
         (
             "n + NULL (control)",
             arith(col("n"), BinaryOp::Add, lit_null()),
@@ -1250,27 +1241,25 @@ fn arithmetic_over_an_unknown_operand_splits_on_a_text_left_a_float4_and_a_numer
             arith(col("f8"), BinaryOp::Add, lit_null()),
             TypeOid::Float8,
         ),
+        (
+            "f4 ^ NULL (control)",
+            arith(col("f4"), BinaryOp::Pow, lit_null()),
+            TypeOid::Float8,
+        ),
     ] {
         assert_eq!(w1(&expr, projection), want, "W1 over {label}");
         assert_eq!(w2(&expr, &schema, catalog), Some(want), "W2 over {label}");
     }
 
-    // 3 — `^` against `numeric`, in both orders, with `f4 ^ NULL` as the control that
-    // says `numeric` is the only promotion `pow_result_type` does not flatten.
-    for (label, expr) in [
-        ("NULL ^ n", arith(lit_null(), BinaryOp::Pow, col("n"))),
-        ("n ^ NULL", arith(col("n"), BinaryOp::Pow, lit_null())),
-    ] {
-        assert_eq!(w1(&expr, projection), TypeOid::Numeric, "W1 over {label}");
-        assert_eq!(
-            w2(&expr, &schema, catalog),
-            Some(TypeOid::Float8),
-            "W2 over {label}"
-        );
-    }
-    let f4_pow_null = arith(col("f4"), BinaryOp::Pow, lit_null());
-    assert_eq!(w1(&f4_pow_null, projection), TypeOid::Float8);
-    assert_eq!(w2(&f4_pow_null, &schema, catalog), Some(TypeOid::Float8));
+    // A computed un-inferable operand is no unknown: each walk keeps its own fallback,
+    // and they still split over a `float4` (18.6 refuses `real + text`).
+    let f4_plus_fold = arith(
+        col("f4"),
+        BinaryOp::Add,
+        Expr::Coalesce(vec![lit_null(), lit_null()]),
+    );
+    assert_eq!(w1(&f4_plus_fold, projection), TypeOid::Float8);
+    assert_eq!(w2(&f4_plus_fold, &schema, catalog), Some(TypeOid::Float4));
 }
 
 /// **Cell M** — `date_trunc`'s source argument, one of the four cells merged into

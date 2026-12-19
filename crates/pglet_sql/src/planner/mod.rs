@@ -64,7 +64,7 @@ pub use expr::{
     enum_in_arg_parts, enum_in_holds, enum_in_parts, expr_contains_subquery, int_width_result,
     math_fn_result_type, numeric_family_result, pow_result_type, serialize_expr,
     shared_leaf_cell_type, shared_multi_operand_type, string_fn_result_type, temporal_arith_type,
-    variadic_fn_result_type,
+    unknown_operand_result_type, unknown_operand_type, variadic_fn_result_type,
 };
 pub use function_scan::{FromFunction, MAX_SERIES_ROWS, SeriesType, resolve_generate_series};
 pub use legality::{

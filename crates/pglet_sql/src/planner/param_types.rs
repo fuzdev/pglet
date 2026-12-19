@@ -50,7 +50,9 @@ use super::dml::{
     ParameterSource, insert_returning_relations, target_list_entry_with_input,
     target_list_source_types,
 };
-use super::expr::{AggregateFunc, BinaryOp, Expr, Literal, StringFunc, VariadicFunc};
+use super::expr::{
+    AggregateFunc, BinaryOp, Expr, Literal, StringFunc, VariadicFunc, unknown_operand_type,
+};
 use super::legality::{comparison_symbol, unification_branches};
 use super::plan::{
     InsertRows, LimitCount, OnConflictAction, OnConflictClause, Plan, PlannerScope,
@@ -1543,14 +1545,14 @@ impl Inference {
                     // `unknown op T`, and its call spellings `mod` / `power` / `pow`: 18.6
                     // tries `T op T` first, then the one candidate left (`ts + $1` is
                     // `interval`, `n ^ $1` `numeric`, `b ^ $1` `float8`);
-                    // [`arithmetic_param_type`]. Two unknown operands are `42725` there
+                    // `unknown_operand_type`. Two unknown operands are `42725` there
                     // and stay untyped here.
                     for (side, other, on_right) in [(left, right, false), (right, left, true)] {
                         if let Expr::Parameter { index } = side.as_ref()
                             && arithmetic_within(other, ARITHMETIC_SIBLING_DEPTH)
                             && let Some(t) = self
                                 .infer_col_type(other, schema, table)
-                                .and_then(|t| arithmetic_param_type(*op, t, on_right))
+                                .and_then(|t| unknown_operand_type(*op, t, on_right))
                         {
                             self.record(*index, t, PRIO_CONTEXT);
                         }
@@ -2243,38 +2245,6 @@ fn arithmetic_within(expr: &Expr, depth: u32) -> bool {
         }
         Expr::Negate(inner) | Expr::UnaryPlus(inner) => arithmetic_within(inner, depth),
         _ => true,
-    }
-}
-
-/// The type 18.6 resolves an `unknown` operand of the arithmetic operator `op` to,
-/// beside an operand of type `t` — the operator `t op t` where one exists, else the
-/// one candidate the resolution leaves; `None` where it refuses (`float8 % unknown`
-/// is `42883`, `date + unknown` `42725`) or pglet has no rule. `on_right` is the
-/// unknown's side: an interval divides by a number, and nothing divides by one here.
-///
-/// `None` too where the declared-type walkers read `t op unknown` otherwise than 18.6
-/// resolves it, since a parameter bound at 18.6's type would hand a value of another
-/// type under the walkers' declaration: beside a `real` (18.6 `real`, the walkers
-/// `double precision`, `EDGES.md` row 54), `numeric ^ unknown` (18.6 `numeric`, the
-/// planner walker `double precision`, row 54), and the `date`, timestamp and `time`
-/// differences (18.6 the operand's type, the walkers a `date` or a timestamp).
-pub const fn arithmetic_param_type(op: BinaryOp, t: TypeOid, on_right: bool) -> Option<TypeOid> {
-    use TypeOid::{
-        Float4, Float8, Int2, Int4, Int8, Interval, Numeric, Time, Timestamp, Timestamptz,
-    };
-    match (op.operator_form(), t) {
-        (BinaryOp::Pow, Int2 | Int4 | Int8 | Float4 | Float8) | (BinaryOp::Mul, Interval) => {
-            Some(Float8)
-        }
-        (BinaryOp::Mod, Int2 | Int4 | Int8 | Numeric)
-        | (
-            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div,
-            Int2 | Int4 | Int8 | Numeric | Float8,
-        )
-        | (BinaryOp::Add | BinaryOp::Sub, Interval) => Some(t),
-        (BinaryOp::Add, Timestamptz | Timestamp | Time) => Some(Interval),
-        (BinaryOp::Div, Interval) if on_right => Some(Float8),
-        _ => None,
     }
 }
 

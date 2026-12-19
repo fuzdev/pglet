@@ -124,13 +124,14 @@ is never mutated to bind, so a prepared statement keeps one immutable plan.
   **An arithmetic operator types its parameter operand from the other operand**, and so
   do its call spellings `mod($1, 5)`, `power($1, 2)` and `pow`. 18.6 resolves `unknown
   op T` to `T op T` where that operator exists, else to the one candidate left
-  (`param_types.rs`'s `arithmetic_param_type`): beside a number `T` itself (`$1 + 1` is
-  `integer`, `n * $1` `numeric`); `^` beside an integer or a `double precision` `double
-  precision`; `timestamptz + $1` `interval`, `interval * $1` `double precision`. Where
-  this engine's declared column type for `T op unknown` differs from 18.6's — beside a
-  `real`, `numeric ^ $1`, a temporal difference (`timestamptz - $1`, `date - $1`) — the
-  parameter stays untyped (`EDGES.md` row 341). The other operand is read where it nests at most
-  six arithmetic operators, which keeps a long operator chain's inference linear. The
+  (`planner/expr.rs`'s `unknown_operand_type`): beside a number `T` itself (`$1 + 1` is
+  `integer`, `n * $1` `numeric`, `r * $1` `real`); `^` `numeric` beside a `numeric` and
+  `double precision` beside any other number; `timestamptz + $1` `interval`,
+  `timestamptz - $1` `timestamptz`, `date - $1` `date`, `interval * $1` `double
+  precision`. The declared-type walkers read the operator over the parameter by the same
+  rule, so it is described at the type it is bound at. The other operand is read where
+  it nests at most six arithmetic operators, which keeps a long operator chain's
+  inference linear. The
   upsert increment `SET n = <rel>.n + $1` binds
   as 18.6 binds it. Where 18.6 refuses the pair at `Parse` — two unknown operands
   (`42725`), `date + $1` (`42725`), `float8 % $1` (`42883`) — the parameter stays

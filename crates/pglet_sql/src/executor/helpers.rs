@@ -9,6 +9,7 @@ use crate::catalog::{Column, EnumType, Schema, Table};
 use crate::planner::{
     BinaryOp, EnclosingColumn, Expr, LeafScope, Plan, aggregate_type_of, arith_result_type,
     find_enclosing, numeric_family_result, shared_leaf_cell_type, shared_multi_operand_type,
+    unknown_operand_result_type,
 };
 use crate::types::{ResultShape, TypeOid, Value};
 use pglet_core::RelationKind;
@@ -942,6 +943,11 @@ fn expr_type_oid(expr: &Expr, scope: ProjectionScope<'_>) -> TypeOid {
             | BinaryOp::ModFn) => {
                 let left_type = expr_type_oid(left, scope);
                 let right_type = expr_type_oid(right, scope);
+                if let Some(t) =
+                    unknown_operand_result_type(op, left, right, Some(left_type), Some(right_type))
+                {
+                    return t;
+                }
                 arith_result_type(op, left_type, right_type).unwrap_or({
                     if left_type == TypeOid::Text {
                         right_type
@@ -956,7 +962,12 @@ fn expr_type_oid(expr: &Expr, scope: ProjectionScope<'_>) -> TypeOid {
             BinaryOp::Pow | BinaryOp::PowerFn | BinaryOp::PowFn => {
                 let left_type = expr_type_oid(left, scope);
                 let right_type = expr_type_oid(right, scope);
-                crate::planner::pow_result_type(numeric_family_result(left_type, right_type))
+                unknown_operand_result_type(*op, left, right, Some(left_type), Some(right_type))
+                    .unwrap_or_else(|| {
+                        crate::planner::pow_result_type(numeric_family_result(
+                            left_type, right_type,
+                        ))
+                    })
             }
             BinaryOp::JsonGet | BinaryOp::JsonPathGet => TypeOid::Jsonb,
             // `jsonb || jsonb` is `jsonb`; every other concatenation yields text.

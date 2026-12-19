@@ -4682,7 +4682,7 @@ fn computed_branch_type(
         // `mod(…)` / `power(…)` / `pow(…)` are typed as the operator each is.
         Expr::BinaryOp { left, op, right } => {
             // A bare `$N` beside a typed operand takes the type the parameter inference
-            // gives it (`param_types::arithmetic_param_type`), and is bound at it. An
+            // gives it (`expr::unknown_operand_type`), and is bound at it. An
             // untyped `NULL` leaves the operator untyped: nothing converts it to its
             // sibling's type, so a branch read at the sibling's type would be left uncast
             // under a declaration its value need not have.
@@ -4703,7 +4703,7 @@ fn computed_branch_type(
             let param_type = |e: &Expr, sibling: Option<TypeOid>, on_right: bool| {
                 sibling
                     .filter(|_| matches!(e, Expr::Parameter { .. }))
-                    .and_then(|t| super::param_types::arithmetic_param_type(*op, t, on_right))
+                    .and_then(|t| super::expr::unknown_operand_type(*op, t, on_right))
             };
             let left_type = read_left.or_else(|| param_type(left, read_right, false));
             let right_type = read_right.or_else(|| param_type(right, read_left, true));

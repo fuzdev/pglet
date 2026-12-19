@@ -119,6 +119,19 @@ test("wasm queryParams - a parameter beside an arithmetic operator takes its sib
   assert_equal(code(() => db.queryParams(`SELECT i + $1 AS v FROM ar`, [1.5])), "22P02");
   db.queryParams(`UPDATE ar SET i = i + $1`, ["5"]);
   assert_equal(v(`SELECT i AS v FROM ar`, []), [7]);
+  // Beside a `real`, under `^` with a `numeric` and in a temporal difference, the
+  // parameter takes the type the operator resolves, and the column is declared as 18.7
+  // declares it (`EDGES.md` row 54).
+  db.exec(`CREATE TABLE ak (w REAL, n NUMERIC, d DATE)`);
+  db.exec(`INSERT INTO ak VALUES (0.5, 1.5, '2026-01-02')`);
+  const typed = (sql: string, params: unknown[]) => {
+    const r = db.queryParams(sql, params);
+    return [r.rows[0].v, r.fields[0].dataTypeID];
+  };
+  assert_equal(typed(`SELECT w * $1 AS v FROM ak`, [3]), [1.5, 700]);
+  assert_equal(typed(`SELECT COALESCE(w * $1, w) AS v FROM ak`, [0.1]), [0.05, 700]);
+  assert_equal(typed(`SELECT n ^ $1 AS v FROM ak`, [2]), ["2.2500000000000000", 1700]);
+  assert_equal(typed(`SELECT d - $1 AS v FROM ak`, ["2025-12-25"]), [8, 23]);
 });
 
 test("wasm queryParams - a parameter only an unread WITH query holds is typed from it", () => {

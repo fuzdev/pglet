@@ -80,7 +80,7 @@ seem to disagree, the record wins.
 | [`x IS [NOT] TRUE / FALSE / UNKNOWN`](#x-is-not-true--false--unknown) | ✅ | PostgreSQL's boolean test, never `NULL`; a non-boolean operand is `42804`. |
 | [TIME](#time) | ✅ | A full column type with `time(p)`; `timetz` is `42704`, a zone suffix on a time literal is `22007`, and `CURRENT_TIME` is `time`, not `timetz`. |
 | [bytea](#bytea) | ⚠️ | A full column type, hex and escape input read as PostgreSQL reads them, and `decode(text, 'hex' \| 'base64' \| 'escape')`; `bytea \|\| bytea` and `bytea LIKE bytea` are `0A000`, and an uncast string beside a `bytea` under `\|\|` is joined as text (`EDGES.md` row 293). |
-| [Real prepared statements / param type inference](#real-prepared-statements--param-type-inference) | ⚠️ | `$N` parameters typed from their context or from the client's declared types, reported in `ParameterDescription`; a `$N` used twice is not unified, and a few beside arithmetic (`$1 + $2`, `real_col * $1`) are left untyped and refused at execute. |
+| [Real prepared statements / param type inference](#real-prepared-statements--param-type-inference) | ⚠️ | `$N` parameters typed from their context or from the client's declared types, reported in `ParameterDescription`; a `$N` used twice is not unified, and a few beside arithmetic (`$1 + $2`, `date + $1`) are left untyped and refused at execute. |
 | [`to_char` / `AT TIME ZONE`](#to_char--at-time-zone) | ⚠️ | The ISO-8601 `to_char` tokens over a timestamp, and `AT TIME ZONE 'UTC'`; another zone or an unknown token is refused. |
 | [`timestamptz` text wire output](#timestamptz-text-wire-output) | ✅ | Rendered with the `+00` offset, so a text-protocol driver reads the right instant. |
 | [`ErrorResponse` structured fields](#errorresponse-structured-fields) | ⚠️ | SQLSTATE, message, detail, hint, position and the table / column / constraint fields where PostgreSQL sends them; a field pglet can't fill truthfully is omitted, and some are not sent yet. |
@@ -444,10 +444,9 @@ literal next to a number literal takes the type the call resolves to (`mod(7, '3
 and `power('2', '3')` is `8` as `double precision`). Two of them are `42725` for `mod`,
 which has four signatures that fit them equally well. Next to a column, a parameter, a
 written cast (`mod(7::int8, '3')`) or any other expression, the literal stays `text`, as it
-does under the operators (`EDGES.md` row 262). An untyped `$N` next to a number isn't typed
-by the call either (`docs/param_binding.md`). They inherit the operators' residuals: a
-`numeric` raised to a non-integer `numeric` power is `0A000`, a bare `NULL` next to a
-`numeric` declares `double precision` on the extended protocol (row 54), and the catalog
+does under the operators (`EDGES.md` row 262). An untyped `$N` next to a number takes the
+type the operator resolves, as under the operators (`docs/param_binding.md`). They inherit the operators' residuals: a
+`numeric` raised to a non-integer `numeric` power is `0A000`, and the catalog
 rendering leaves out 18.6's implicit `::double precision` on `power`'s arguments
 (`docs/deparse.md` § What is recorded, not reproduced).
 
@@ -477,9 +476,9 @@ rule (see that row).
 **Divergence (silent):** a `text` left operand (`tx + 1`, `tx + b`) returns over an empty
 table where 18.6 refuses with `42883`. It declares `int4`/`int8` in the simple-query
 `RowDescription` while `Describe` says `text`, and it's pglet's own `42804` once a row
-reaches it. A `float4` next to an untyped `NULL` (`f4 + NULL`) declares `701` on the simple
-leg where 18.6 declares `700`, and `^` between a `numeric` and an untyped `NULL`
-(`NULL ^ n`) declares `701` on `Describe` where 18.6 declares `1700` (`EDGES.md` row 54).
+reaches it (`EDGES.md` row 54). An untyped `NULL` or `$N` next to a typed operand is
+typed as 18.6 resolves it on both protocols: `f4 + NULL` is `real`, `NULL ^ n` `numeric`,
+`d - NULL` an `integer`.
 
 ### Numeric narrowing casts (`int8::int4`, `float8::int4`, …)
 
