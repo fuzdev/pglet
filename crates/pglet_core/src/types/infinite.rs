@@ -19,7 +19,7 @@ use time::{Date, OffsetDateTime};
 ///
 /// A [`PgDate`] and a [`PgTimestamp`] are persisted as the count 18.6's binary format
 /// carries — [`PgDate::to_pg_days`], [`PgTimestamp::to_pg_micros`] — sentinels included.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Infinite<T> {
     /// `-infinity`, before every value.
     NegInfinity,

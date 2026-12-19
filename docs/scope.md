@@ -36,7 +36,8 @@ ordinary named relation, registered with exactly its declared columns. See
 `planner/correlation.rs`.
 
 The eval-time frame chain has its own version of this, and it is **one walk with a
-four-way verdict**: `Found` / `Claimed` / `Ambiguous` / `Unclaimed`. A frame **owns** a
+four-way verdict**: `Found` / `Claimed` / `Ambiguous` / `Unclaimed`, plus `Sealed`, the
+run-once barrier's (§ An uncorrelated sub-plan runs once per statement). A frame **owns** a
 qualifier when it *is* that relation (`table == Some(t)`). A frame with no identity owns it
 when it addresses it among several by a synthesized `"t.column"` name. That's the split
 `SimpleColumns::resolve` uses to gate its own dotted tier, because a user's quoted `"a.b"`
@@ -71,7 +72,8 @@ Escalating deleted the outer row of `DELETE FROM o WHERE EXISTS (SELECT 1 FROM c
 operand bug but is this one.
 
 `column_declared_type` uses the same four-way match and returns `None` on the two raising
-arms. The pairing is structural, not tested. A mutation that makes them disagree breaks no
+arms. It reads through `EvalEnv::unsealed`, so it never meets `Sealed`: a declared type is
+the same for every row. The pairing is structural, not tested. A mutation that makes them disagree breaks no
 test, because both are reached from walks that evaluate the value first, and its error
 wins.
 
@@ -161,8 +163,7 @@ ordinary column names.
 parameter-free initPlan, an `IN` as a hashed `SubPlan` or a semi-join's inner side. pglet
 runs `Expr::Subquery`, `Expr::Exists` and `Expr::InSubquery` once too, on first use, so a
 volatile call inside one is drawn once, and an `IN (SELECT …)` in a write's `WHERE` costs
-one run rather than one per row. "On first use" is pglet's, kept from when every sub-plan
-ran per row: 18.7 runs a `WHERE` sub-plan that reads no row as a one-time filter ahead of
+one run rather than one per row. "On first use" is pglet's: 18.7 runs a `WHERE` sub-plan that reads no row as a one-time filter ahead of
 the scan, so over no row it still raises what it raises, and pglet does not (`EDGES.md`
 row 340).
 
@@ -195,7 +196,8 @@ borrowed and recurs at a cached plan's next execution, so the memo dies with the
 fills on first use, the moment the sub-plan ran before, so laziness and error order
 hold (`select/sublink_once_branch_*`, `_short_circuit`, `_no_outer_row`). An error is
 never kept. A kept `IN` set (`InSet`) is hashed at its second probe when its non-NULL
-values are all integers, all `text` or all `uuid`, kinds whose equality is their value's;
+values are all of one kind whose equality is its value's: the integers (one kind across
+their widths), `boolean`, `text`, `bytea`, `uuid`, `date`, `time` or a timestamp;
 one comparison is still made per probe, for the error a mixed pair would raise.
 
 **The barrier.** The first run goes under the env sealed at the frame pushed for it
@@ -203,8 +205,7 @@ one comparison is still made per probe, for the error a mixed pair would raise.
 `resolve_outer_slot` return `OuterSlot::Sealed`, raised as `XX000` (`Error::Internal`);
 frames pushed inside the run answer as before. The chain is kept rather than cut: a
 reference no frame claims falls back to the inner resolver's bare match, which a cut
-chain would let bind an outer qualifier's column to an inner one. Forcing every sub-plan
-to run once turns each correlated fixture into this `XX000` and none into a wrong answer.
+chain would let bind an outer qualifier's column to an inner one.
 
 ## A grouping query's aggregates are values the scalar walk reads by node
 

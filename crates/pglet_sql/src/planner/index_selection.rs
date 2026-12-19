@@ -362,7 +362,12 @@ fn column_name_for(expr: &Expr, table: &str, alias: Option<&str>) -> Option<Stri
 ///   literal's membership, were proved at plan time (an enum-typed parameter's
 ///   membership is proved at bind); a parameter's operator is asked at execution, of its
 ///   bound value, by `executor::query`'s `probe_dml_targets`, which declines where it
-///   fails.
+///   fails;
+/// - inside a correlated sub-plan, a column compared with an enclosing level's column
+///   that `enclosing_comparison` (the target column first) proves has an operator for
+///   the pair's declared types (`ColumnScope::comparison_with_enclosing_is_legal`); a
+///   write's own target probe has no enclosing level and passes a judge that admits
+///   none.
 ///
 /// Every other conjunct declines the probe.
 pub fn dml_residual_is_certain(
@@ -370,6 +375,7 @@ pub fn dml_residual_is_certain(
     table: &str,
     alias: Option<&str>,
     schema: &Schema,
+    enclosing_comparison: &dyn Fn(&Expr, &Expr) -> bool,
 ) -> bool {
     let Some(table_def) = schema.get_table(table) else {
         return false;
@@ -386,8 +392,10 @@ pub fn dml_residual_is_certain(
             Expr::BinaryOp { left, op, right }
                 if super::legality::comparison_symbol(*op).is_some() =>
             {
-                (target_column(left) && is_row_independent(right))
-                    || (is_row_independent(left) && target_column(right))
+                (target_column(left)
+                    && (is_row_independent(right) || enclosing_comparison(left, right)))
+                    || (target_column(right)
+                        && (is_row_independent(left) || enclosing_comparison(right, left)))
             }
             _ => false,
         })

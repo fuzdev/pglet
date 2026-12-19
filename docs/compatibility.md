@@ -94,7 +94,7 @@ seem to disagree, the record wins.
 | [`CHECK … NOT VALID` / `VALIDATE CONSTRAINT`](#check--not-valid--validate-constraint) | ✅ | An unvalidated `CHECK`, holding every later write, reported `convalidated = false` and dumped `NOT VALID`, until `VALIDATE CONSTRAINT` checks the rows; a foreign key's `NOT VALID` is `0A000`. |
 | [`ALTER TABLE … DROP CONSTRAINT`](#alter-table--drop-constraint) | ⚠️ | A `FOREIGN KEY` or `CHECK`, by name, `IF EXISTS` and comma lists included; a `PRIMARY KEY`, `UNIQUE` or `NOT NULL` is `0A000`. |
 | [`ALTER TABLE … RENAME TO`](#alter-table--rename-to) | ⚠️ | Renames a table: its rows, indexes, constraints, foreign keys and owned sequences follow it, and their own names stay. Over an index it renames the index, as `ALTER INDEX` does; over a sequence it is `42809` where PostgreSQL renames it; a `NOT NULL`'s constraint name follows the new table name (`EDGES.md` row 333). |
-| [`ALTER INDEX … RENAME TO`](#alter-index--rename-to) | ⚠️ | Renames an index, and a `PRIMARY KEY`'s or `UNIQUE`'s constraint with it; over a table it renames the table. Every other `ALTER INDEX` operation is `0A000`. |
+| [`ALTER INDEX … RENAME TO`](#alter-index--rename-to) | ⚠️ | Renames an index, and a `PRIMARY KEY`'s or `UNIQUE`'s constraint with it; over a table it renames the table; over a sequence it is `42809` where PostgreSQL renames it. Every other `ALTER INDEX` operation is `0A000`. |
 | [`ALTER TABLE … RENAME CONSTRAINT`](#alter-table--rename-constraint) | ⚠️ | Renames a `CHECK`, `FOREIGN KEY`, `PRIMARY KEY` or `UNIQUE`, the last two with their index; a `NOT NULL` is `0A000` (`EDGES.md` row 338). |
 | [`ALTER TABLE … RENAME COLUMN`](#alter-table--rename-column) | ⚠️ | Renames a column: its `CHECK`s, index keys and predicates, and foreign keys follow it; a prepared `SELECT *` over it answers under the new name where PostgreSQL refuses (`EDGES.md` row 62), and its `NOT NULL`'s constraint name follows it too (row 333). |
 | [`ALTER TABLE … ALTER COLUMN … DROP NOT NULL`](#alter-table--alter-column--drop-not-null) | ✅ | Makes the column nullable and drops its `NOT NULL` constraint; a primary-key column is `42P16`, an identity column `42601`. |
@@ -3758,7 +3758,8 @@ PostgreSQL renames, is refused with the wrong kind's error, `42809`
 
 `ALTER INDEX [IF EXISTS] i RENAME TO j`. PostgreSQL's `RenameRelation` serves it and
 `ALTER TABLE … RENAME TO` alike and renames whatever relation the name holds, so over a
-table it renames the table; only the command tag differs. An index's rename is a catalog
+table it renames the table; only the command tag differs. Over a sequence pglet refuses
+it (`42809`) where PostgreSQL renames the sequence, as `ALTER TABLE … RENAME TO` does. An index's rename is a catalog
 write: the store keys the index by its OID, which stays. A `PRIMARY KEY`'s or `UNIQUE`'s
 index takes its constraint's name with it, and the constraint is still enforced under the
 new name. Until a reopen, an entry too large for the renamed index is refused under its

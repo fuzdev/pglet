@@ -656,6 +656,11 @@ pub enum Error {
     #[error("ON CONFLICT DO UPDATE command cannot affect row a second time")]
     OnConflictRowAffectedTwice,
 
+    /// A scalar subquery (`(SELECT …)` used as a value) that answers more than one row.
+    /// SQLSTATE `21000` (`cardinality_violation`), with 18.7's message.
+    #[error("more than one row returned by a subquery used as an expression")]
+    SubqueryReturnedMoreThanOneRow,
+
     /// A child INSERT/UPDATE references a missing parent, or a parent DELETE/UPDATE
     /// under **NO ACTION** would orphan a child. SQLSTATE `23503`
     /// (`foreign_key_violation`).
@@ -2089,6 +2094,7 @@ impl Error {
             Self::DuplicateIndexKey { .. } => "23505",     // unique_violation
             Self::UniqueViolation { .. } => "23505",       // unique_violation
             Self::OnConflictRowAffectedTwice => "21000",   // cardinality_violation
+            Self::SubqueryReturnedMoreThanOneRow => "21000", // cardinality_violation
             Self::ForeignKeyViolation(_) => "23503",       // foreign_key_violation
             Self::RestrictViolation(_) => "23001",         // restrict_violation
             Self::DuplicateType(_) | Self::RelationTypeAlreadyExists(_) => "42710", // duplicate_object

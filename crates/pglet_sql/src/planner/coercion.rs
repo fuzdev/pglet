@@ -2164,11 +2164,11 @@ pub fn resolve_expr_types_no_columns(expr: Expr, schema: &Schema) -> Result<Expr
     resolve_expr_types_gated(expr, &scope, schema)
 }
 
-/// One relation visible to the comparison gate: the name a **qualified** reference
-/// must spell, plus that relation's `column → ResolvedType` map.
 /// The next [`ScopeRelation::id`]: process-wide, so no two constructions share one.
 static NEXT_RELATION_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// One relation visible to the comparison gate: the name a **qualified** reference
+/// must spell, plus that relation's `column → ResolvedType` map.
 #[derive(Debug, Clone)]
 struct ScopeRelation {
     /// The FROM alias if one was given, else the table name — Postgres hides the
@@ -2875,35 +2875,22 @@ impl ColumnScope {
     /// `None` when [`Self::binding`]'s verdict is anything but bound — the run-once
     /// proof's question of a reference, which counts `None` as reading outside.
     ///
-    /// The level is found by the walk `binding` takes, so the two cannot disagree on
-    /// where a reference binds; a level that binds a name by its output list or a
-    /// `USING` merge answers its relations too, possibly none.
+    /// The level is the one `binding`'s own walk stopped at ([`Self::binding_at`]), so
+    /// the two cannot disagree on where a reference binds; a level that binds a name by
+    /// its output list or a `USING` merge answers its relations too, possibly none.
     pub(super) fn binding_relations(
         &self,
         qualifier: Option<&str>,
         name: &str,
-    ) -> Option<Vec<u64>> {
-        if !matches!(self.binding(qualifier, name), Binding::Bound) {
+    ) -> Option<impl Iterator<Item = u64> + Clone + '_> {
+        let (Binding::Bound, Some(level)) = self.binding_at(qualifier, name) else {
             return None;
-        }
-        let level = match (qualifier, name) {
-            (Some(q), _) => self.levels().find(|&l| self.relation_at(l, q).is_some())?,
-            (None, "*") => 0,
-            (None, n) if self.output_name_binding(n).is_some() => 0,
-            (None, n) => self.levels().find(|&l| {
-                self.merged_at(l, n)
-                    || self
-                        .relations
-                        .iter()
-                        .any(|r| r.level == l && !r.pseudo && r.columns.contains_key(n))
-            })?,
         };
         Some(
             self.relations
                 .iter()
-                .filter(|r| r.level == level)
-                .map(|r| r.id)
-                .collect(),
+                .filter(move |r| r.level == level)
+                .map(|r| r.id),
         )
     }
 
@@ -2916,11 +2903,17 @@ impl ColumnScope {
     /// raises from, and the one a literal compared with an aggregate asks of the
     /// aggregate's argument ([`certain_aggregate_comparison_type`]). A bare `*` binds.
     fn binding(&self, qualifier: Option<&str>, name: &str) -> Binding {
+        self.binding_at(qualifier, name).0
+    }
+
+    /// [`Self::binding`]'s verdict, with the level it bound at when it is
+    /// [`Binding::Bound`] (`0` for an output name and a bare `*`).
+    fn binding_at(&self, qualifier: Option<&str>, name: &str) -> (Binding, Option<u16>) {
         // A `*` is not a column reference — only its qualifier is checked.
         match (qualifier, name) {
             (Some(q), "*") => self.binding_of_relation(q),
             (Some(q), _) => self.binding_qualified(q, name),
-            (None, "*") => Binding::Bound,
+            (None, "*") => (Binding::Bound, Some(0)),
             // Postgres tries the target list **first** for a bare single-field key
             // (`findTargetlistEntrySQL92` scans it whole), so an output column binds
             // outright and the range table is never consulted — but two entries carrying
@@ -2929,9 +2922,10 @@ impl ColumnScope {
             // deleted every row.
             // `findTargetlistEntrySQL92` falls through to the range table when no
             // target-list entry carries the name — it does not decline to judge.
-            (None, n) => self
-                .output_name_binding(n)
-                .unwrap_or_else(|| self.binding_bare(name)),
+            (None, n) => self.output_name_binding(n).map_or_else(
+                || self.binding_bare(name),
+                |b| (b, matches!(b, Binding::Bound).then_some(0)),
+            ),
         }
     }
 
@@ -2973,16 +2967,16 @@ impl ColumnScope {
 
     /// Whether some level of the chain names the relation `qualifier` — the `q.*` test,
     /// which asks nothing about columns.
-    fn binding_of_relation(&self, qualifier: &str) -> Binding {
+    fn binding_of_relation(&self, qualifier: &str) -> (Binding, Option<u16>) {
         for level in self.levels() {
             if self.relation_at(level, qualifier).is_some() {
-                return Binding::Bound;
+                return (Binding::Bound, Some(level));
             }
             if !self.level_names_known(level) {
-                return Binding::Uncertain;
+                return (Binding::Uncertain, None);
             }
         }
-        Binding::NoRelation
+        (Binding::NoRelation, None)
     }
 
     /// The chain's verdict on `qualifier.name`, mirroring `refnameRangeTblEntry` then
@@ -2994,23 +2988,23 @@ impl ColumnScope {
     /// inside could be the one the qualifier means. Reporting *no such column* needs
     /// only the relation that answered to be **columns-exhaustive**, since the walk
     /// stops there either way.
-    fn binding_qualified(&self, qualifier: &str, name: &str) -> Binding {
+    fn binding_qualified(&self, qualifier: &str, name: &str) -> (Binding, Option<u16>) {
         for level in self.levels() {
             if let Some(relation) = self.relation_at(level, qualifier) {
                 if relation.columns.contains_key(name) {
-                    return Binding::Bound;
+                    return (Binding::Bound, Some(level));
                 }
                 return if relation.exhaustive {
-                    Binding::NoColumn
+                    (Binding::NoColumn, None)
                 } else {
-                    Binding::Uncertain
+                    (Binding::Uncertain, None)
                 };
             }
             if !self.level_names_known(level) {
-                return Binding::Uncertain;
+                return (Binding::Uncertain, None);
             }
         }
-        Binding::NoRelation
+        (Binding::NoRelation, None)
     }
 
     /// The chain's verdict on a **bare** `name`, mirroring `colNameToVar`: the innermost
@@ -3021,10 +3015,10 @@ impl ColumnScope {
     /// level. One claimant beside such a relation still binds — the reference resolves,
     /// only its uniqueness is unproven — and since the sole verdict that would follow is
     /// `42702`, declining and binding are the same outcome.
-    fn binding_bare(&self, name: &str) -> Binding {
+    fn binding_bare(&self, name: &str) -> (Binding, Option<u16>) {
         for level in self.levels() {
             if self.merged_at(level, name) {
-                return Binding::Bound;
+                return (Binding::Bound, Some(level));
             }
             let claimants = self
                 .relations
@@ -3032,16 +3026,16 @@ impl ColumnScope {
                 .filter(|r| r.level == level && !r.pseudo && r.columns.contains_key(name))
                 .count();
             if claimants >= 2 {
-                return Binding::Ambiguous;
+                return (Binding::Ambiguous, None);
             }
             if claimants == 1 {
-                return Binding::Bound;
+                return (Binding::Bound, Some(level));
             }
             if self.level_columns_uncertain(level) {
-                return Binding::Uncertain;
+                return (Binding::Uncertain, None);
             }
         }
-        Binding::NoColumn
+        (Binding::NoColumn, None)
     }
 
     /// Whether every relation at `level` has a name — the test a `42P01` verdict needs,
@@ -3304,6 +3298,49 @@ impl ColumnScope {
             return None;
         }
         self.resolve(qualifier, name)
+    }
+
+    /// Whether comparing `own`, a column this level binds, with `enclosing`, a column an
+    /// enclosing level binds, has an operator for their declared types — `false` where
+    /// either is not a bare column, either type is uncertain, or the pair has none.
+    ///
+    /// What lets a write's correlated probe leave such a comparison in its residual
+    /// (`super::index_selection::dml_residual_is_certain`): with an operator for the
+    /// pair, comparing two values of those types cannot fail, so evaluating it over the
+    /// probe's rows alone raises nothing the scan would.
+    #[cfg(feature = "index_acceleration")]
+    pub(super) fn comparison_with_enclosing_is_legal(&self, own: &Expr, enclosing: &Expr) -> bool {
+        let (
+            Expr::Column {
+                table: own_qualifier,
+                name: own_name,
+            },
+            Expr::Column {
+                table: enclosing_qualifier,
+                name: enclosing_name,
+            },
+        ) = (own, enclosing)
+        else {
+            return false;
+        };
+        if own_name == "*" || enclosing_name == "*" {
+            return false;
+        }
+        let Some(enclosing_type) =
+            self.enclosing_binding(enclosing_qualifier.as_deref(), enclosing_name)
+        else {
+            return false;
+        };
+        if self
+            .enclosing_binding(own_qualifier.as_deref(), own_name)
+            .is_some()
+        {
+            return false;
+        }
+        let Some(own_type) = self.resolve(own_qualifier.as_deref(), own_name) else {
+            return false;
+        };
+        comparison_legality(Some(own_type.clone()), Some(enclosing_type.clone()), "=").is_ok()
     }
 
     /// The type of `[qualifier.]name` for the **coercion pass**, or `None` when this

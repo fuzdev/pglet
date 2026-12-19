@@ -28,8 +28,8 @@ released version under a fresh `## Unreleased` declaring a patch.
 - perf: a fork shares its base's plan cache, so a statement every fork of a migrated base
   runs (a test suite's per-test check) is parsed once rather than once per fork
 - perf: an uncorrelated subquery runs once per statement, on first use, as 18.7's
-  initPlan does (it ran once per row), and an `IN` set of integers, `text` or `uuid` is
-  hashed: an `IN (SELECT …)` in a write's `WHERE` costs one run and a lookup per row, and
+  initPlan does (it ran once per row), and an `IN` set of integers, `boolean`, `text`,
+  `bytea`, `uuid`, `date`, `time` or timestamps is hashed: an `IN (SELECT …)` in a write's `WHERE` costs one run and a lookup per row, and
   a volatile call inside one (`(SELECT random())`) is drawn once
 - perf: a subquery's equality on an enclosing query's column probes the subquery's index
   (`EXISTS (SELECT 1 FROM g WHERE g.parent_id = p.id)`), where it scanned the table once
@@ -39,6 +39,15 @@ released version under a fresh `## Unreleased` declaring a patch.
   already was: `DELETE … WHERE NOT EXISTS (SELECT … WHERE <a failing leaf>)` deleted rows
   where 18.7 refuses; a `WITH` that writes holds its read-only entries and its `SELECT`
   body to the same rule
+- perf: inside a write, a subquery's index probe keeps a comparison of its own column with
+  an enclosing query's (`DELETE … WHERE EXISTS (SELECT 1 FROM g WHERE g.pid = p.id AND
+  g.x = p.x)`), where it scanned the table once per target row, when the two columns'
+  types have an operator
+- fix: a whole-row aggregate of a write's target in its subquery (`count(t.*)`) is `42803`,
+  as a column of it is (`DELETE FROM t WHERE (SELECT count(t.*) FROM g) = 2` deleted
+  every row)
+- fix: a scalar subquery answering more than one row is `21000 more than one row returned
+  by a subquery used as an expression`, as on 18.7 (was `0A000`)
 
 ## 0.3.0
 

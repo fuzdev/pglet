@@ -16,8 +16,8 @@ use std::rc::Rc;
 
 use super::super::Storage;
 use super::super::expr::{
-    ColumnResolver, EvalEnv, InSet, OuterFrame, ScopeIdentity, SimpleColumns, SubqueryExec,
-    eval_expr_full,
+    ColumnResolver, EvalEnv, InSet, OuterFrame, ScopeIdentity, SimpleColumns, SubplanAnswer,
+    SubplanMemo, SubqueryExec, eval_expr_full,
 };
 use super::execute_plan_node;
 
@@ -52,7 +52,7 @@ use super::execute_plan_node;
 /// inner scope doesn't own resolves against this frame at eval time — no per-row
 /// plan clone, no outer-ref substitution. An uncorrelated one
 /// ([`Correlation::Uncorrelated`]) runs once per statement where `env` keeps a
-/// [`SubplanMemo`](super::super::expr::SubplanMemo), its first run under the child
+/// [`SubplanMemo`], its first run under the child
 /// sealed at this frame ([`EvalEnv::sealed`]). `env` also carries the bound
 /// parameters, so a `$N` *inside* the subquery resolves too.
 #[expect(
@@ -135,23 +135,20 @@ pub fn eval_expr_subquery_with<S: Storage, R: ColumnResolver>(
     // child sealed at `frame`, so a read of this row or any row further out raises
     // rather than answering every later evaluation with the first one's.
     let memo = child.subplans().map(|memo| (memo, child.sealed()));
-    let scalar_fn = |plan: &Plan, correlation: Correlation| match (correlation, memo) {
-        (Correlation::Uncorrelated, Some((memo, sealed))) => memo.scalar(plan, || {
-            execute_scalar_subquery(plan, schema, storage, sealed)
-        }),
-        _ => execute_scalar_subquery(plan, schema, storage, child),
+    let scalar_fn = |plan: &Plan, correlation: Correlation| {
+        run_sub_plan(plan, correlation, memo, child, |env| {
+            execute_scalar_subquery(plan, schema, storage, env)
+        })
     };
-    let in_list_fn = |plan: &Plan, correlation: Correlation| match (correlation, memo) {
-        (Correlation::Uncorrelated, Some((memo, sealed))) => {
-            memo.set(plan, || execute_in_subquery(plan, schema, storage, sealed))
-        }
-        _ => execute_in_subquery(plan, schema, storage, child),
+    let in_list_fn = |plan: &Plan, correlation: Correlation| {
+        run_sub_plan(plan, correlation, memo, child, |env| {
+            execute_in_subquery(plan, schema, storage, env)
+        })
     };
-    let exists_fn = |plan: &Plan, correlation: Correlation| match (correlation, memo) {
-        (Correlation::Uncorrelated, Some((memo, sealed))) => memo.exists(plan, || {
-            execute_exists_subquery(plan, schema, storage, sealed)
-        }),
-        _ => execute_exists_subquery(plan, schema, storage, child),
+    let exists_fn = |plan: &Plan, correlation: Correlation| {
+        run_sub_plan(plan, correlation, memo, child, |env| {
+            execute_exists_subquery(plan, schema, storage, env)
+        })
     };
     eval_expr_full(
         expr,
@@ -165,6 +162,21 @@ pub fn eval_expr_subquery_with<S: Storage, R: ColumnResolver>(
         },
         env,
     )
+}
+
+/// Run the sub-plan at `plan` through `run`: once per statement under the sealed env
+/// where it is [`Correlation::Uncorrelated`] and `memo` keeps answers, else under `child`.
+fn run_sub_plan<T: SubplanAnswer>(
+    plan: &Plan,
+    correlation: Correlation,
+    memo: Option<(&SubplanMemo, EvalEnv<'_>)>,
+    child: EvalEnv<'_>,
+    run: impl FnOnce(EvalEnv<'_>) -> Result<T>,
+) -> Result<T> {
+    match (correlation, memo) {
+        (Correlation::Uncorrelated, Some((memo, sealed))) => memo.once(plan, || run(sealed)),
+        _ => run(child),
+    }
 }
 
 /// Execute a scalar subquery and return a single value.
@@ -194,9 +206,7 @@ pub fn execute_scalar_subquery<S: Storage>(
         1 => rows.first().map_or(Ok(Value::Null), |first_row| {
             Ok(first_row.first().cloned().unwrap_or(Value::Null))
         }),
-        _ => Err(crate::Error::NotImplemented(
-            "subquery returned more than one row".into(),
-        )),
+        _ => Err(crate::Error::SubqueryReturnedMoreThanOneRow),
     }
 }
 

@@ -174,6 +174,12 @@ fails>)` deleted every row of `t` where 18.7 and the stripped build refuse. So w
 parser holds a write statement (`planner::query`'s `WriteStatementGuard`), an equality or
 range probe is taken only where its residual passes `dml_residual_is_certain`, a GIN
 probe never, and a correlated probe (§ A probe keyed by an enclosing row) the same. A
+correlated probe's residual may also compare its own column with an enclosing level's
+bare column, where the two declared types have an operator
+(`ColumnScope::comparison_with_enclosing_is_legal`): comparing two such values cannot
+fail, so `DELETE … WHERE EXISTS (SELECT 1 FROM g WHERE g.pid = p.id AND g.x = p.x)`
+keeps its probe. An enclosing operand that is more than a bare column (`p.x + 1`, which
+can overflow) does not. A
 statement that opens with `WITH` and writes, in its body or an entry, is parsed again
 under the guard: its read-only entries are lowered before the write that reads them, and
 a `SELECT` body after a modifying entry decides whether the write commits. Reads keep

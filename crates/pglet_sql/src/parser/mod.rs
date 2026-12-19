@@ -758,6 +758,18 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Forget what a parse of the current statement recorded, before it is parsed again
+    /// from its start: the second parse records it all afresh. The one list of the
+    /// statement's parse state, so a field added to it is reset at every re-parse.
+    fn reset_for_reparse(&mut self) {
+        self.before_analysis_errors.clear();
+        self.saw_locking_clause = false;
+        self.lock_wait_policy_refusal = None;
+        self.lock_wait = None;
+        self.analysis_refusal = None;
+        self.depth_refusal = None;
+    }
+
     /// Record that the statement being parsed owes `54001` ([`Self::depth_refusal`]),
     /// unless a refusal is already owed — the first one, left to right, is the one owed.
     fn owe_depth_refusal(&mut self) {
@@ -1407,12 +1419,7 @@ impl Parser<'_> {
             }
             drop(plan);
             self.ts.restore(start);
-            self.before_analysis_errors.clear();
-            self.saw_locking_clause = false;
-            self.lock_wait_policy_refusal = None;
-            self.lock_wait = None;
-            self.analysis_refusal = None;
-            self.depth_refusal = None;
+            self.reset_for_reparse();
             let _write = crate::planner::WriteStatementGuard::enter();
             return self.parse_statement_passes();
         }
@@ -1457,10 +1464,7 @@ impl Parser<'_> {
         drop(records);
         drop(plan);
         self.ts.restore(start);
-        self.lock_wait_policy_refusal = None;
-        self.lock_wait = None;
-        self.analysis_refusal = None;
-        self.depth_refusal = None;
+        self.reset_for_reparse();
         self.set_ops_built = 0;
         self.set_op_references = references;
         let plan = self.parse_statement_once();

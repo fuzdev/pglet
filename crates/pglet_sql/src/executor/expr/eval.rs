@@ -339,7 +339,7 @@ fn eval_expr_typed<R: ColumnResolver>(
                     "IN subquery requires execution context".into(),
                 ));
             };
-            let set = exec_fn(plan, *correlation)?;
+            let set = exec_fn(plan, correlation.get())?;
             if set.values().is_empty() {
                 return Ok(Value::Bool(*negated));
             }
@@ -765,7 +765,7 @@ fn eval_expr_rest<R: ColumnResolver>(
                     "scalar subquery requires execution context".into(),
                 ))
             },
-            |exec_fn| exec_fn(plan, *correlation),
+            |exec_fn| exec_fn(plan, correlation.get()),
         ),
         // `[NOT] EXISTS(...)`: run the sub-plan, then XOR row-presence with the
         // `negated` flag (`found ^ negated`) so `EXISTS` is true on a non-empty
@@ -780,7 +780,7 @@ fn eval_expr_rest<R: ColumnResolver>(
                     "EXISTS subquery requires execution context".into(),
                 ))
             },
-            |exec_fn| Ok(Value::Bool(exec_fn(plan, *correlation)? ^ negated)),
+            |exec_fn| Ok(Value::Bool(exec_fn(plan, correlation.get())? ^ negated)),
         ),
         Expr::Window { .. } => Err(Error::NotImplemented(
             "window functions must be evaluated via Window plan executor".into(),

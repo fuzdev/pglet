@@ -27,7 +27,7 @@
 //! the doors that can set it back or change the catalog without moving it — the host's
 //! mutable borrow, and a new stack budget, which the stamp does not hold — leave the
 //! shared cache), so a database still at that generation still holds that catalog. One
-//! that has moved goes on with a cache of its own (`PlanCache::of_catalog`), and so does a
+//! that has moved goes on with a cache of its own (`PlanCache::leave_if_diverged`), and so does a
 //! fork of it (`PlanCache::share`). So does one that looks up under another stamp than the
 //! one the shared cache holds statements under — natively, a fork on another thread, whose
 //! stack the stamp holds — rather than emptying the cache the others read.
@@ -145,7 +145,7 @@ impl PlanCache {
     /// statements under another stamp — another thread's, natively, whose stack differs.
     /// Then an empty one of its own, which it keeps, rather than emptying the one the
     /// others read.
-    fn of_catalog(&mut self, stamp: Stamp) -> &Self {
+    fn leave_if_diverged(&mut self, stamp: Stamp) -> &Self {
         let leaves = {
             let held = self.held();
             held.shared_at.is_some_and(|generation| {
@@ -165,7 +165,7 @@ impl PlanCache {
     /// may reach, by its own changes, the number another reached by others, so sharing again
     /// at its new generation would let the two read each other's statements; a fork of it
     /// stands at its generation, not the shared one, and reads a cache of its own from its
-    /// first lookup ([`Self::of_catalog`]).
+    /// first lookup ([`Self::leave_if_diverged`]).
     pub fn share(&self, schema: &Schema) -> Self {
         self.held().shared_at.get_or_insert(schema.generation);
         Self {
@@ -177,7 +177,7 @@ impl PlanCache {
     /// held. Under a stamp other than the held one, the cache is emptied first.
     pub fn get(&mut self, sql: &str, schema: &Schema) -> Option<Arc<Prepared>> {
         let stamp = Stamp::of(schema);
-        let mut held = self.of_catalog(stamp).held();
+        let mut held = self.leave_if_diverged(stamp).held();
         if stamp != held.stamp {
             held.clear();
             held.stamp = stamp;
@@ -209,7 +209,7 @@ impl PlanCache {
             && droppable_anywhere(&prepared.plan)
         {
             let stamp = Stamp::of(schema);
-            let mut held = self.of_catalog(stamp).held();
+            let mut held = self.leave_if_diverged(stamp).held();
             if held.stamp == stamp {
                 if held.entries.len() >= CAP || held.text_total + sql.len() > HELD_TEXT_BUDGET {
                     held.clear();
@@ -317,6 +317,23 @@ mod tests {
         })
         .unwrap_or_else(|e| panic!("{e:?}"));
         seen
+    }
+
+    /// A held plan's run-once sub-plan runs again at the plan's next execution, over the
+    /// rows as they are then: the memo lives for one execution, never on the plan.
+    #[test]
+    fn a_held_plan_runs_its_run_once_sub_plan_again() {
+        let mut db = Database::with_btree();
+        ok(&mut db, "CREATE TABLE o (a INT)");
+        ok(&mut db, "CREATE TABLE i (b INT)");
+        ok(&mut db, "INSERT INTO o VALUES (1)");
+        ok(&mut db, "INSERT INTO i VALUES (10), (20)");
+        let select = "SELECT (SELECT count(*) FROM i) FROM o";
+        assert_eq!(ok(&mut db, select).rows, vec![vec![Value::Int8(2)]]);
+        ok(&mut db, "INSERT INTO i VALUES (30)");
+        let before = hits(&db);
+        assert_eq!(ok(&mut db, select).rows, vec![vec![Value::Int8(3)]]);
+        assert_eq!(hits(&db), before + 1, "the second run is the held plan");
     }
 
     /// The same text twice is one parse; a statement that changes what a parse reads is

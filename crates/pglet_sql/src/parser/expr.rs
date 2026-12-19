@@ -13,8 +13,8 @@
 
 use crate::lexer::{Keyword, PgClass, Token, TokenKind};
 use crate::planner::{
-    BinaryOp, BoolTest, Correlation, Expr, Literal, SetQuantifier, SqlValueFunction, StringFunc,
-    WindowFunc,
+    BinaryOp, BoolTest, CorrelationFact, Expr, Literal, SetQuantifier, SqlValueFunction,
+    StringFunc, WindowFunc,
 };
 use crate::types::{PgInterval, TypeOid, Value};
 use crate::{Error, Result};
@@ -645,7 +645,7 @@ impl Parser<'_> {
         Ok(Expr::Exists {
             plan: Box::new(plan),
             negated,
-            correlation: Correlation::Unproven,
+            correlation: CorrelationFact::UNPROVEN,
         })
     }
 
@@ -906,7 +906,7 @@ impl Parser<'_> {
                 expr: left,
                 plan: Box::new(plan),
                 negated,
-                correlation: Correlation::Unproven,
+                correlation: CorrelationFact::UNPROVEN,
             });
         }
         if self.ts.at_kw(Keyword::With) {
@@ -1784,7 +1784,7 @@ impl Parser<'_> {
             self.ts.expect(&TokenKind::RParen)?;
             return Ok(Expr::Subquery {
                 plan: Box::new(plan),
-                correlation: Correlation::Unproven,
+                correlation: CorrelationFact::UNPROVEN,
             });
         }
         if self.ts.at_kw(Keyword::With) || self.ts.at_kw(Keyword::Values) {

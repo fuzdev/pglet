@@ -17,3 +17,4 @@ mod engine_index;
 mod engine_introspection;
 mod engine_subqueries;
 mod index_key_order;
+mod run_once_barrier;

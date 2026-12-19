@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "21000",
+    "message": "more than one row returned by a subquery used as an expression"
+  }
+}

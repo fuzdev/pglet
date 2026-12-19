@@ -69,7 +69,7 @@ The engine-wide rules are worth having here. Each one is written out in full
 - **Parameters and correlated columns bind at eval time. The plan is never mutated to
   bind.** They resolve against an `EvalEnv` frame chain that knows about aliases and
   levels (`planner/correlation.rs`), in one walk that returns one of four results
-  (`Found`/`Claimed`/`Ambiguous`/`Unclaimed`). The first frame that owns the name
+  (`Found`/`Claimed`/`Ambiguous`/`Unclaimed`), plus `Sealed`, the run-once barrier's. The first frame that owns the name
   stops the walk, a qualifier no frame owns leaves the chain, and a bare name counts
   exact matches. A qualifier from the evaluating level's own FROM clause never reaches
   the chain: a resolver over a node's output names is given its level's FROM names

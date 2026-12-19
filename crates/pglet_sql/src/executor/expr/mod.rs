@@ -47,6 +47,8 @@ pub use enum_order::{
     EnumLeaves, expr_enum_order_with, expr_enum_with, subquery_enum_name, subquery_enum_order,
     unify_enum_pair,
 };
-pub use env::{EvalEnv, InSet, MaterializedCte, OuterFrame, SubplanMemo, SubqueryExec};
+pub use env::{
+    EvalEnv, InSet, MaterializedCte, OuterFrame, SubplanAnswer, SubplanMemo, SubqueryExec,
+};
 pub use eval::{eval_expr, eval_expr_env, eval_expr_full, literal_to_value};
 pub use string_fn::no_such_overload;

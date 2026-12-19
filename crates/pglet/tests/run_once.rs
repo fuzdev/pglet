@@ -4,8 +4,8 @@
 //!
 //! The differential fixtures (`select/sublink_once_*.sql`) hold the answers against
 //! Postgres. These hold the planner's verdicts, which no answer shows for a sub-plan
-//! that reads nothing volatile, and the memo's lifetime: one statement, never a
-//! cached plan's next execution.
+//! that reads nothing volatile, and the memo's lifetime: one statement (a held plan's
+//! next execution is `plan_cache`'s test).
 
 #![expect(
     clippy::unwrap_used,
@@ -39,7 +39,7 @@ fn verdicts(db: &Database, sql: &str) -> (usize, usize) {
             | Expr::Exists { correlation, .. }
             | Expr::InSubquery { correlation, .. } = expr
             {
-                match correlation {
+                match correlation.get() {
                     Correlation::Uncorrelated => once += 1,
                     Correlation::Unproven => per_row += 1,
                 }
@@ -171,17 +171,6 @@ fn an_uncorrelated_sub_plan_runs_once_per_statement() {
         ),
         Value::Int8(1)
     );
-}
-
-/// The memo lives for one statement: a plan the cache holds runs its sub-plan again at
-/// its next execution, over the rows as they are then.
-#[test]
-fn a_cached_plan_runs_its_sub_plan_again_at_each_execution() {
-    let mut db = database();
-    let sql = "SELECT (SELECT count(*) FROM i) FROM o LIMIT 1";
-    assert_eq!(rows(&mut db, sql), vec![vec![Value::Int8(2)]]);
-    db.execute("INSERT INTO i VALUES (30, 3)").unwrap();
-    assert_eq!(rows(&mut db, sql), vec![vec![Value::Int8(3)]]);
 }
 
 /// A write's `WHERE` reads one answer of an uncorrelated sub-plan for every row, from

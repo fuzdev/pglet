@@ -62,7 +62,7 @@ use super::coercion::{ColumnScope, OutputEntry, check_boolean_clause, resolve_ex
 use super::dml::{
     insert_returning_relations, lowers_clauses, on_conflict_action_scope, returning_scope,
 };
-use super::expr::{BoolContext, Correlation, Expr};
+use super::expr::{BoolContext, Correlation, CorrelationFact, Expr};
 use super::plan::{
     CtePlan, EnclosingColumns, InsertRows, OnConflictAction, Plan, scan_effective_name,
 };
@@ -338,9 +338,10 @@ fn collect_aggregates<'e>(expr: &'e Expr, out: &mut Vec<&'e Expr>) {
 }
 
 /// The column references in `expr` as `(qualifier, name)`, not looking inside a subquery.
+/// A qualified `t.*` is a reference to `t`'s row; a bare `*` (`count(*)`) names nothing.
 fn column_references<'e>(expr: &'e Expr, out: &mut Vec<(Option<&'e str>, &'e str)>) {
     if let Expr::Column { table, name } = expr {
-        if name != "*" {
+        if table.is_some() || name != "*" {
             out.push((table.as_deref(), name));
         }
         return;
@@ -791,7 +792,15 @@ fn lift_correlated_probe(plan: &mut Plan, here: &ColumnScope, schema: &Schema) {
     else {
         return;
     };
-    if !super::query::probe_residual_admitted(residual.as_ref(), table, alias.as_deref(), schema) {
+    let enclosing_comparison =
+        |own: &Expr, enclosing: &Expr| here.comparison_with_enclosing_is_legal(own, enclosing);
+    if !super::query::probe_residual_admitted(
+        residual.as_ref(),
+        table,
+        alias.as_deref(),
+        schema,
+        &enclosing_comparison,
+    ) {
         return;
     }
     let scan = Plan::IndexScan {
@@ -1837,6 +1846,12 @@ fn push_target_relation(
 // between iterations), and an error. A verdict set at a pass over an incomplete chain
 // stays sound: a reference bound at a level inside the sub-plan binds there however
 // far the chain grows outward, since both walks stop at the first claimant.
+//
+// The coverage check compares addresses ([`Proof::judged`]), which holds while no
+// judged `Column` is freed before the check: a rewrite that replaced a judged node and
+// then built a new `Column` could hand it a judged node's address, and the new one would
+// pass unjudged. The walk builds none after judging today; the executor's seal
+// (`EvalEnv::sealed`) would turn such a slip into `XX000`, never an answer.
 
 thread_local! {
     /// The sub-plans whose proof is open on this thread, innermost last, and the
@@ -1858,52 +1873,89 @@ struct OpenProof {
     judged_from: usize,
 }
 
+/// One sub-plan's entry in [`PROOF`], popped when this is closed or dropped, so a walk
+/// that unwinds leaves the thread's proof state as it found it.
+struct OpenedProof {
+    closed: bool,
+}
+
+impl OpenedProof {
+    fn open(outside: Vec<u64>) -> Self {
+        PROOF.with_borrow_mut(|proof| {
+            let judged_from = proof.judged.len();
+            proof.open.push(OpenProof {
+                outside,
+                reads_outside: false,
+                judged_from,
+            });
+        });
+        Self { closed: false }
+    }
+
+    /// Pop the entry: whether a reference read outside, and the references judged
+    /// inside the sub-plan (none needed where one read outside).
+    fn close(mut self) -> (bool, HashSet<*const Expr>) {
+        self.closed = true;
+        PROOF.with_borrow_mut(|proof| {
+            let Some(open) = proof.open.pop() else {
+                return (true, HashSet::new());
+            };
+            let judged: HashSet<*const Expr> = if open.reads_outside {
+                HashSet::new()
+            } else {
+                proof
+                    .judged
+                    .get(open.judged_from..)
+                    .unwrap_or_default()
+                    .iter()
+                    .copied()
+                    .collect()
+            };
+            if proof.open.is_empty() {
+                proof.judged.clear();
+            }
+            (open.reads_outside, judged)
+        })
+    }
+}
+
+impl Drop for OpenedProof {
+    fn drop(&mut self) {
+        if self.closed {
+            return;
+        }
+        let _ = PROOF.try_with(|cell| {
+            if let Ok(mut proof) = cell.try_borrow_mut() {
+                proof.open.pop();
+                if proof.open.is_empty() {
+                    proof.judged.clear();
+                }
+            }
+        });
+    }
+}
+
 /// [`resolve_level`] over the sub-plan of an `Expr::Subquery` / `Exists` / `InSubquery`,
 /// setting its [`Correlation`] from what the walk judged inside it.
 fn resolve_subplan(
     plan: &mut Plan,
-    correlation: &mut Correlation,
+    correlation: &mut CorrelationFact,
     here: &ColumnScope,
     schema: &Schema,
     chain_is_complete: bool,
 ) -> Result<()> {
     let mut outside = here.relation_ids();
     outside.sort_unstable();
-    PROOF.with_borrow_mut(|proof| {
-        let judged_from = proof.judged.len();
-        proof.open.push(OpenProof {
-            outside,
-            reads_outside: false,
-            judged_from,
-        });
-    });
+    let opened = OpenedProof::open(outside);
     let resolved = resolve_level(plan, here, schema, chain_is_complete);
-    let (reads_outside, judged) = PROOF.with_borrow_mut(|proof| {
-        let Some(open) = proof.open.pop() else {
-            return (true, HashSet::new());
-        };
-        // A sub-plan already known to read outside needs no coverage check.
-        let judged: HashSet<*const Expr> = if open.reads_outside {
-            HashSet::new()
+    let (reads_outside, judged) = opened.close();
+    correlation.set(
+        if resolved.is_ok() && !reads_outside && all_references_judged(plan, &judged) {
+            Correlation::Uncorrelated
         } else {
-            proof
-                .judged
-                .get(open.judged_from..)
-                .unwrap_or_default()
-                .iter()
-                .copied()
-                .collect()
-        };
-        if proof.open.is_empty() {
-            proof.judged.clear();
-        }
-        (open.reads_outside, judged)
-    });
-    *correlation = if resolved.is_ok() && !reads_outside && all_references_judged(plan, &judged) {
-        Correlation::Uncorrelated
-    } else {
-        Correlation::Unproven
-    };
+            Correlation::Unproven
+        },
+    );
     resolved
 }
 
@@ -1920,8 +1972,8 @@ fn judge_references(expr: &Expr, here: &ColumnScope) {
             if let Expr::Column { table, name } = e {
                 let bound = here.binding_relations(table.as_deref(), name);
                 for open in &mut proof.open {
-                    let outside = bound.as_ref().is_none_or(|ids| {
-                        ids.iter().any(|id| open.outside.binary_search(id).is_ok())
+                    let outside = bound.clone().is_none_or(|mut ids| {
+                        ids.any(|id| open.outside.binary_search(&id).is_ok())
                     });
                     open.reads_outside |= outside;
                 }

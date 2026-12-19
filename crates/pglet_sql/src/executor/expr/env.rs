@@ -39,43 +39,120 @@ pub struct InSet {
     index: OnceCell<Option<InIndex>>,
 }
 
-/// The hash of an [`InSet`] whose non-NULL values are all of one [`InKey`] kind.
+/// The hash of an [`InSet`] whose non-NULL values are all of one [`InKeys`] kind.
 #[derive(Debug)]
 struct InIndex {
-    keys: HashSet<InKey>,
+    keys: InKeys,
     /// A non-NULL value, the one a probe checks the comparison's legality against.
     first: usize,
     has_null: bool,
 }
 
-/// A value's identity under `=` where that is its bytes: the integer widths widened as
-/// `values_equal` widens them, `text`, `uuid`. Every other kind is compared one by one.
-#[derive(Debug, PartialEq, Eq, Hash)]
-enum InKey {
-    Int(i64),
-    Text(Box<str>),
-    Uuid([u8; 16]),
+/// An [`InSet`]'s non-NULL values, of the one kind whose identity under `=` is the
+/// value's own: the integer widths widened as `values_equal` widens them, `bool`, `text`,
+/// `bytea`, `uuid`, `date`, `time`, `timestamp`. A value of any other kind — a float
+/// (`NaN`, `-0`), a `numeric` (`1.0 = 1`), an interval (estimated) — or of a second kind
+/// (`date = timestamp` compares across) leaves the set unhashed.
+///
+/// Two sets, not one per kind, each kind keyed into one of them with the kind kept
+/// beside it: a hash set is code in the wasm build, and eight of them measured 6.7 KB.
+#[derive(Debug)]
+enum InKeys {
+    /// A fixed-width kind, its value as an `i128` ([`fixed_key`]).
+    Fixed(InKind, HashSet<i128>),
+    /// `text` or `bytea`, by its bytes.
+    Bytes(InKind, HashSet<Box<[u8]>>),
 }
 
-impl InKey {
-    fn of(value: &Value) -> Option<Self> {
-        Some(match value {
-            Value::Int2(v) => Self::Int(i64::from(*v)),
-            Value::Int4(v) => Self::Int(i64::from(*v)),
-            Value::Int8(v) => Self::Int(*v),
-            Value::Text(v) => Self::Text(v.as_str().into()),
-            Value::Uuid(v) => Self::Uuid(*v),
-            _ => return None,
-        })
+/// Which kind an [`InKeys`] set holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InKind {
+    Int,
+    Bool,
+    Uuid,
+    Date,
+    Time,
+    Timestamp,
+    Text,
+    Bytea,
+}
+
+/// `value`'s kind and, for a fixed-width one, its key: one integer per value equality
+/// calls equal, a different one per value it calls different. A timestamp keys by its
+/// instant (as `OffsetDateTime`'s equality compares it), and `±infinity` by the ends of
+/// the range, which no finite date or instant reaches.
+fn fixed_key(value: &Value) -> Option<(InKind, i128)> {
+    fn infinite<T>(v: &crate::types::Infinite<T>, finite: impl Fn(&T) -> i128) -> i128 {
+        match v {
+            crate::types::Infinite::NegInfinity => i128::MIN,
+            crate::types::Infinite::Finite(t) => finite(t),
+            crate::types::Infinite::Infinity => i128::MAX,
+        }
+    }
+    Some(match value {
+        Value::Int2(v) => (InKind::Int, i128::from(*v)),
+        Value::Int4(v) => (InKind::Int, i128::from(*v)),
+        Value::Int8(v) => (InKind::Int, i128::from(*v)),
+        Value::Bool(v) => (InKind::Bool, i128::from(*v)),
+        Value::Uuid(v) => (InKind::Uuid, i128::from_be_bytes(*v)),
+        Value::Date(v) => (InKind::Date, infinite(v, |d| i128::from(d.to_julian_day()))),
+        Value::Time(v) => (InKind::Time, i128::from(*v)),
+        Value::Timestamp(v) => (InKind::Timestamp, infinite(v, |t| t.unix_timestamp_nanos())),
+        _ => return None,
+    })
+}
+
+/// `value`'s kind and bytes, for `text` and `bytea`.
+const fn bytes_key(value: &Value) -> Option<(InKind, &[u8])> {
+    match value {
+        Value::Text(v) => Some((InKind::Text, v.as_bytes())),
+        Value::Bytea(v) => Some((InKind::Bytea, v.as_slice())),
+        _ => None,
+    }
+}
+
+impl InKeys {
+    /// An empty set of `value`'s kind, `None` for a kind that is not hashed.
+    fn of_kind(value: &Value, capacity: usize) -> Option<Self> {
+        if let Some((kind, _)) = fixed_key(value) {
+            return Some(Self::Fixed(kind, HashSet::with_capacity(capacity)));
+        }
+        let (kind, _) = bytes_key(value)?;
+        Some(Self::Bytes(kind, HashSet::with_capacity(capacity)))
     }
 
-    const fn same_kind(&self, other: &Self) -> bool {
-        matches!(
-            (self, other),
-            (Self::Int(_), Self::Int(_))
-                | (Self::Text(_), Self::Text(_))
-                | (Self::Uuid(_), Self::Uuid(_))
-        )
+    /// Add `value`, `false` where it is not of this set's kind.
+    fn insert(&mut self, value: &Value) -> bool {
+        match self {
+            Self::Fixed(kind, set) => match fixed_key(value) {
+                Some((k, key)) if k == *kind => {
+                    set.insert(key);
+                    true
+                }
+                _ => false,
+            },
+            Self::Bytes(kind, set) => match bytes_key(value) {
+                Some((k, bytes)) if k == *kind => {
+                    set.insert(bytes.into());
+                    true
+                }
+                _ => false,
+            },
+        }
+    }
+
+    /// Whether `value` is in the set, `None` where it is not of this set's kind.
+    fn contains(&self, value: &Value) -> Option<bool> {
+        match self {
+            Self::Fixed(kind, set) => {
+                let (k, key) = fixed_key(value)?;
+                (k == *kind).then(|| set.contains(&key))
+            }
+            Self::Bytes(kind, set) => {
+                let (k, bytes) = bytes_key(value)?;
+                (k == *kind).then(|| set.contains(bytes))
+            }
+        }
     }
 }
 
@@ -112,7 +189,7 @@ impl InSet {
     }
 
     /// Look `val`, a non-NULL operand, up: through the hash from the second probe on,
-    /// where every non-NULL value and `val` are of one [`InKey`] kind; else
+    /// where every non-NULL value and `val` are of one [`InKeys`] kind; else
     /// [`InProbe::Scan`].
     #[must_use]
     pub fn probe(&self, val: &Value) -> InProbe<'_> {
@@ -124,42 +201,41 @@ impl InSet {
         let Some(index) = self.index.get_or_init(|| self.hash()) else {
             return InProbe::Scan(&self.values);
         };
-        let first = &self.values[index.first];
-        match (InKey::of(val), InKey::of(first)) {
-            (Some(key), Some(kind)) if key.same_kind(&kind) => InProbe::Hashed {
-                found: index.keys.contains(&key),
+        index
+            .keys
+            .contains(val)
+            .map_or(InProbe::Scan(&self.values), |found| InProbe::Hashed {
+                found,
                 has_null: index.has_null,
-                first,
-            },
-            _ => InProbe::Scan(&self.values),
-        }
+                first: &self.values[index.first],
+            })
     }
 
-    /// The hash of the values, or `None` where one is of no [`InKey`] kind, two are of
+    /// The hash of the values, or `None` where one is of no [`InKeys`] kind, two are of
     /// different kinds, or none is non-NULL.
     fn hash(&self) -> Option<InIndex> {
-        let mut keys = HashSet::with_capacity(self.values.len());
-        let mut first: Option<(usize, InKey)> = None;
+        let mut index: Option<InIndex> = None;
         let mut has_null = false;
         for (i, value) in self.values.iter().enumerate() {
             if value.is_null() {
                 has_null = true;
                 continue;
             }
-            let key = InKey::of(value)?;
-            match &first {
-                Some((_, kind)) if !kind.same_kind(&key) => return None,
-                Some(_) => {}
-                None => first = Some((i, InKey::of(value)?)),
+            let index = match &mut index {
+                Some(index) => index,
+                None => index.insert(InIndex {
+                    keys: InKeys::of_kind(value, self.values.len())?,
+                    first: i,
+                    has_null: false,
+                }),
+            };
+            if !index.keys.insert(value) {
+                return None;
             }
-            keys.insert(key);
         }
-        let (first, _) = first?;
-        Some(InIndex {
-            keys,
-            first,
-            has_null,
-        })
+        let mut index = index?;
+        index.has_null = has_null;
+        Some(index)
     }
 }
 
@@ -252,15 +328,9 @@ pub struct MaterializedCte {
 /// and whether it raises at all, keep their order — and an error is never kept.
 #[derive(Default)]
 pub struct SubplanMemo {
-    answers: RefCell<Vec<(*const Plan, SubplanAnswer)>>,
-}
-
-/// One kept answer: what each of the three sub-plan forms evaluates to.
-#[derive(Clone)]
-enum SubplanAnswer {
-    Scalar(Value),
-    Set(Rc<InSet>),
-    Exists(bool),
+    scalars: RefCell<Vec<(*const Plan, Value)>>,
+    sets: RefCell<Vec<(*const Plan, Rc<InSet>)>>,
+    exists: RefCell<Vec<(*const Plan, bool)>>,
 }
 
 impl std::fmt::Debug for SubplanMemo {
@@ -269,16 +339,45 @@ impl std::fmt::Debug for SubplanMemo {
     }
 }
 
+/// What one of the three sub-plan forms evaluates to, and where a [`SubplanMemo`] keeps
+/// it: a scalar's `Value`, an `IN`'s [`InSet`], an `EXISTS`'s `bool`.
+pub trait SubplanAnswer: Clone {
+    /// The memo's answers of this form.
+    fn kept(memo: &SubplanMemo) -> &RefCell<Vec<(*const Plan, Self)>>;
+}
+
+impl SubplanAnswer for Value {
+    fn kept(memo: &SubplanMemo) -> &RefCell<Vec<(*const Plan, Self)>> {
+        &memo.scalars
+    }
+}
+
+impl SubplanAnswer for Rc<InSet> {
+    fn kept(memo: &SubplanMemo) -> &RefCell<Vec<(*const Plan, Self)>> {
+        &memo.sets
+    }
+}
+
+impl SubplanAnswer for bool {
+    fn kept(memo: &SubplanMemo) -> &RefCell<Vec<(*const Plan, Self)>> {
+        &memo.exists
+    }
+}
+
 impl SubplanMemo {
-    fn answer(
+    /// The answer of the sub-plan rooted at `plan`, run by `run` the first time only.
+    ///
+    /// # Errors
+    ///
+    /// What `run` raises; an error is never kept.
+    pub fn once<T: SubplanAnswer>(
         &self,
         plan: &Plan,
-        run: impl FnOnce() -> Result<SubplanAnswer>,
-    ) -> Result<SubplanAnswer> {
+        run: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
         let key = std::ptr::from_ref(plan);
         // The borrow ends before `run`: the sub-plan's own sub-plans consult this memo.
-        let kept = self
-            .answers
+        let kept = T::kept(self)
             .borrow()
             .iter()
             .find(|(at, _)| *at == key)
@@ -287,49 +386,10 @@ impl SubplanMemo {
             return Ok(answer);
         }
         let answer = run()?;
-        self.answers.borrow_mut().push((key, answer.clone()));
+        T::kept(self).borrow_mut().push((key, answer.clone()));
         Ok(answer)
     }
-
-    /// A scalar sub-plan's value, run by `run` the first time only.
-    ///
-    /// # Errors
-    ///
-    /// What `run` raises.
-    pub fn scalar(&self, plan: &Plan, run: impl FnOnce() -> Result<Value>) -> Result<Value> {
-        match self.answer(plan, || run().map(SubplanAnswer::Scalar))? {
-            SubplanAnswer::Scalar(value) => Ok(value),
-            SubplanAnswer::Set(_) | SubplanAnswer::Exists(_) => Err(Error::Internal(MEMO_FORM)),
-        }
-    }
-
-    /// An `IN` sub-plan's values, run by `run` the first time only.
-    ///
-    /// # Errors
-    ///
-    /// What `run` raises.
-    pub fn set(&self, plan: &Plan, run: impl FnOnce() -> Result<Rc<InSet>>) -> Result<Rc<InSet>> {
-        match self.answer(plan, || run().map(SubplanAnswer::Set))? {
-            SubplanAnswer::Set(values) => Ok(values),
-            SubplanAnswer::Scalar(_) | SubplanAnswer::Exists(_) => Err(Error::Internal(MEMO_FORM)),
-        }
-    }
-
-    /// An `EXISTS` sub-plan's answer, run by `run` the first time only.
-    ///
-    /// # Errors
-    ///
-    /// What `run` raises.
-    pub fn exists(&self, plan: &Plan, run: impl FnOnce() -> Result<bool>) -> Result<bool> {
-        match self.answer(plan, || run().map(SubplanAnswer::Exists))? {
-            SubplanAnswer::Exists(found) => Ok(found),
-            SubplanAnswer::Scalar(_) | SubplanAnswer::Set(_) => Err(Error::Internal(MEMO_FORM)),
-        }
-    }
 }
-
-/// One sub-plan root evaluated as two forms in one statement — which no plan builds.
-const MEMO_FORM: &str = "a sub-plan kept for its statement was read as another form";
 
 /// A sub-plan run once per statement read an enclosing row: the planner proved it
 /// could not ([`Correlation::Uncorrelated`]), so its answer is not the statement's.
@@ -625,9 +685,10 @@ impl<'a> OuterFrame<'a> {
 }
 
 /// What the outer-scope chain says about one correlated column reference — the
-/// four-way verdict [`EvalEnv::resolve_outer_slot`] returns, so its two readers (the
-/// value in `resolve_column`, the declared type in `column_declared_type`) cannot
-/// disagree about which frame answered or whether one did.
+/// four-way verdict [`EvalEnv::resolve_outer_slot`] returns, and the run-once barrier's
+/// fifth arm, [`Self::Sealed`] — so its two readers (the value in `resolve_column`, the
+/// declared type in `column_declared_type`) cannot disagree about which frame answered or
+/// whether one did.
 ///
 /// The middle two arms are the ones a two-state `Option` could not spell, and both
 /// decided rows before this existed: a reference an owning frame cannot answer used to
@@ -882,7 +943,8 @@ impl<'a> EvalEnv<'a> {
     /// The single scoping rule behind the value and the declared type
     /// (`resolve_column` and [`column_declared_type`](super::eval::column_declared_type)), so the two can't bind to
     /// different frames — and both take the *same* four-way match, since a `Some`
-    /// where the value path raises renders one column as another's type.
+    /// where the value path raises renders one column as another's type. The type reader
+    /// walks an [`Self::unsealed`] chain, so only the value path meets [`OuterSlot::Sealed`].
     pub(super) fn resolve_outer_slot(&self, table: Option<&str>, name: &str) -> OuterSlot<'a> {
         let mut frame = self.outer;
         let mut sealed = false;

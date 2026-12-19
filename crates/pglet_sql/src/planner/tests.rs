@@ -3420,3 +3420,66 @@ fn a_write_s_subquery_probes_only_over_a_residual_that_cannot_fail() {
         "a read keeps its probe: {read:?}"
     );
 }
+
+/// Inside a write, a nested level's probe may leave a comparison of its own column with
+/// an enclosing column in the residual when the pair's types have an operator
+/// (`ColumnScope::comparison_with_enclosing_is_legal`): comparing two such values cannot
+/// fail. An enclosing operand that is any more than a bare column can (`o.v + 1`
+/// overflows), so it still declines the probe.
+#[cfg(feature = "index_acceleration")]
+#[test]
+fn a_write_s_subquery_probe_keeps_a_comparison_with_an_enclosing_column() {
+    let schema = schema_with_correlated_child();
+    let delete_source = |sql: &str| {
+        let Plan::Delete {
+            filter: Some(Expr::Exists { plan, .. }),
+            ..
+        } = plan_select(&schema, sql)
+        else {
+            panic!("{sql}: expected a DELETE whose WHERE is one EXISTS");
+        };
+        from_source(*plan)
+    };
+    for sql in [
+        "DELETE FROM o WHERE EXISTS (SELECT 1 FROM g WHERE g.oid = o.id AND g.x = o.v)",
+        "DELETE FROM o WHERE EXISTS (SELECT 1 FROM g WHERE g.oid = o.id AND o.v < g.x)",
+        "DELETE FROM o WHERE EXISTS (SELECT 1 FROM g WHERE g.oid = o.id AND g.x IS DISTINCT FROM o.v)",
+    ] {
+        let source = delete_source(sql);
+        assert!(
+            probe_key(&source).is_some(),
+            "{sql}: expected a probe, got {source:?}"
+        );
+    }
+    for sql in [
+        "DELETE FROM o WHERE EXISTS (SELECT 1 FROM g WHERE g.oid = o.id AND g.x = o.v + 1)",
+        "DELETE FROM o WHERE EXISTS (SELECT 1 FROM g WHERE g.oid = o.id AND g.x + 1 = o.v)",
+    ] {
+        let source = delete_source(sql);
+        assert!(
+            matches!(&source, Plan::Filter { input, .. } if matches!(**input, Plan::Scan { .. })),
+            "{sql}: expected Filter(Scan), got {source:?}"
+        );
+    }
+}
+
+/// A read-only `WITH` entry keeps its probes: only a statement that writes is parsed
+/// again under the write guard (`parser`'s `parse_statement`), so a read pays neither
+/// the second parse nor the residual rule.
+#[cfg(feature = "index_acceleration")]
+#[test]
+fn a_read_only_with_keeps_its_subquery_probe() {
+    let schema = schema_with_correlated_child();
+    let body = match plan_select(
+        &schema,
+        "WITH r AS (SELECT 1 AS one) SELECT v FROM o WHERE EXISTS (SELECT 1 FROM g WHERE g.oid = o.id AND 10 / g.x > 0)",
+    ) {
+        Plan::With { body, .. } => *body,
+        inlined => inlined,
+    };
+    let source = exists_source(body);
+    assert!(
+        probe_key(&source).is_some(),
+        "a read keeps its probe: {source:?}"
+    );
+}

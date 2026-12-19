@@ -171,8 +171,8 @@ use super::helpers::{ProjectionScope, expr_column_info};
 use crate::catalog::Schema;
 use crate::parser::parse;
 use crate::planner::{
-    AggregateFunc, BinaryOp, BoolTest, BuiltinFn, ColumnSizeOrigin, Correlation, Expr, LeafScope,
-    Literal, MathFunc, Plan, PlannerScope, SequenceFunc, StringFunc, TypeScope, Typmod,
+    AggregateFunc, BinaryOp, BoolTest, BuiltinFn, ColumnSizeOrigin, CorrelationFact, Expr,
+    LeafScope, Literal, MathFunc, Plan, PlannerScope, SequenceFunc, StringFunc, TypeScope, Typmod,
     VariadicFunc, WindowFunc,
 };
 use crate::types::{ColumnDesc, TypeOid, Value};
@@ -356,7 +356,7 @@ fn variants_with_no_unknown_ness_to_carry_agree_on_both_walks() {
                 expr: boxed(lit_int(1)),
                 plan: Box::new(scan.clone()),
                 negated: false,
-                correlation: Correlation::Unproven,
+                correlation: CorrelationFact::UNPROVEN,
             },
             TypeOid::Bool,
         ),
@@ -365,7 +365,7 @@ fn variants_with_no_unknown_ness_to_carry_agree_on_both_walks() {
             Expr::Exists {
                 plan: Box::new(scan),
                 negated: false,
-                correlation: Correlation::Unproven,
+                correlation: CorrelationFact::UNPROVEN,
             },
             TypeOid::Bool,
         ),
@@ -543,7 +543,7 @@ fn a_column_and_a_subquery_leaf_resolve_through_each_walks_own_object() {
             table: "t".to_string(),
             alias: None,
         }),
-        correlation: Correlation::Unproven,
+        correlation: CorrelationFact::UNPROVEN,
     };
     assert_eq!(w1(&scan, ProjectionScope::empty()), TypeOid::Text);
     assert_eq!(
@@ -557,7 +557,7 @@ fn a_column_and_a_subquery_leaf_resolve_through_each_walks_own_object() {
     // does not walk.
     let values = Expr::Subquery {
         plan: Box::new(parse("SELECT 1", &schema).unwrap().remove(0)),
-        correlation: Correlation::Unproven,
+        correlation: CorrelationFact::UNPROVEN,
     };
     assert_eq!(w1(&values, ProjectionScope::empty()), TypeOid::Text);
     assert_eq!(w2(&values, &schema, TypeScope::NONE), Some(TypeOid::Int4));

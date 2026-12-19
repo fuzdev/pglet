@@ -6,6 +6,7 @@ mod compare_tests;
 mod enum_in_tests;
 mod enum_order_tests;
 mod expr_enum_walk_tests;
+mod in_set_tests;
 mod json_get_tests;
 mod json_key_path_tests;
 mod jsonb_containment_tests;

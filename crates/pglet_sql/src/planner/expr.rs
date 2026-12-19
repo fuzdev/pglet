@@ -17,10 +17,8 @@ use serde::{Deserialize, Serialize};
 /// runs per row. The proof is `planner::correlation`'s; a memoized run that reaches an
 /// enclosing row fails loud rather than answering (`EvalEnv::sealed`).
 ///
-/// Not part of the expression's identity: equality ignores it and serialization skips
-/// it, since `GROUP BY` matching and `structural_identity` compare expressions by
-/// what they compute.
-#[derive(Debug, Clone, Copy, Default)]
+/// An expression carries it as a [`CorrelationFact`], which its equality ignores.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Correlation {
     /// Per row: correlated, or not proven otherwise.
     #[default]
@@ -29,7 +27,32 @@ pub enum Correlation {
     Uncorrelated,
 }
 
-impl PartialEq for Correlation {
+/// A sub-plan expression's [`Correlation`], as a field of the expression: not part of
+/// its identity.
+///
+/// Equality ignores it and serialization skips it, since `GROUP BY` matching and
+/// `structural_identity` compare expressions by what they compute; compare the verdict
+/// itself through [`Self::get`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CorrelationFact(Correlation);
+
+impl CorrelationFact {
+    /// The fact before the correlation re-walk proves anything: per row.
+    pub const UNPROVEN: Self = Self(Correlation::Unproven);
+
+    /// The verdict.
+    #[must_use]
+    pub const fn get(self) -> Correlation {
+        self.0
+    }
+
+    /// Record `verdict`.
+    pub const fn set(&mut self, verdict: Correlation) {
+        self.0 = verdict;
+    }
+}
+
+impl PartialEq for CorrelationFact {
     fn eq(&self, _other: &Self) -> bool {
         true
     }
@@ -101,7 +124,7 @@ pub enum Expr {
         plan: Box<super::Plan>,
         /// What the planner proved of the sub-plan's reads of enclosing levels.
         #[serde(skip)]
-        correlation: Correlation,
+        correlation: CorrelationFact,
     },
     /// IN subquery - `expr [NOT] IN (SELECT ...)`.
     InSubquery {
@@ -110,7 +133,7 @@ pub enum Expr {
         negated: bool,
         /// What the planner proved of the sub-plan's reads of enclosing levels.
         #[serde(skip)]
-        correlation: Correlation,
+        correlation: CorrelationFact,
     },
     /// `[NOT] EXISTS(SELECT ...)` — an existence test. Evaluates to a boolean:
     /// `true` iff the sub-plan returns at least one row (column count is irrelevant
@@ -124,7 +147,7 @@ pub enum Expr {
         negated: bool,
         /// What the planner proved of the sub-plan's reads of enclosing levels.
         #[serde(skip)]
-        correlation: Correlation,
+        correlation: CorrelationFact,
     },
     /// IN list - `expr [NOT] IN (val1, val2, ...)`.
     InList {
@@ -5192,12 +5215,12 @@ mod child_visitor_tests {
             // A self-contained sub-`Plan` is a leaf — never descended into.
             Expr::Subquery {
                 plan: dummy_plan(),
-                correlation: crate::planner::Correlation::Unproven,
+                correlation: crate::planner::CorrelationFact::UNPROVEN,
             },
             Expr::Exists {
                 plan: dummy_plan(),
                 negated: false,
-                correlation: crate::planner::Correlation::Unproven,
+                correlation: crate::planner::CorrelationFact::UNPROVEN,
             },
         ] {
             assert_eq!(children(&leaf), "", "{leaf:?} should be a leaf");
@@ -5232,7 +5255,7 @@ mod child_visitor_tests {
                 expr: Box::new(col("a")),
                 plan: dummy_plan(),
                 negated: false,
-                correlation: crate::planner::Correlation::Unproven,
+                correlation: crate::planner::CorrelationFact::UNPROVEN,
             },
         ];
         for e in cases {
@@ -5491,7 +5514,7 @@ mod plan_is_not_persistable {
                 "Subquery",
                 Expr::Subquery {
                     plan: plan(),
-                    correlation: crate::planner::Correlation::Unproven,
+                    correlation: crate::planner::CorrelationFact::UNPROVEN,
                 },
             ),
             (
@@ -5500,7 +5523,7 @@ mod plan_is_not_persistable {
                     expr: Box::new(Expr::Literal(Literal::Int(1))),
                     plan: plan(),
                     negated: false,
-                    correlation: crate::planner::Correlation::Unproven,
+                    correlation: crate::planner::CorrelationFact::UNPROVEN,
                 },
             ),
             (
@@ -5508,7 +5531,7 @@ mod plan_is_not_persistable {
                 Expr::Exists {
                     plan: plan(),
                     negated: true,
-                    correlation: crate::planner::Correlation::Unproven,
+                    correlation: crate::planner::CorrelationFact::UNPROVEN,
                 },
             ),
             (
@@ -5516,7 +5539,7 @@ mod plan_is_not_persistable {
                 Expr::Not(Box::new(Expr::Exists {
                     plan: plan(),
                     negated: false,
-                    correlation: crate::planner::Correlation::Unproven,
+                    correlation: crate::planner::CorrelationFact::UNPROVEN,
                 })),
             ),
         ]
@@ -5710,7 +5733,7 @@ mod postcard_layout {
                     certain: crate::planner::CertainTypes::default(),
                     enclosing: crate::planner::EnclosingColumns::default(),
                 }),
-                correlation: crate::planner::Correlation::Unproven,
+                correlation: crate::planner::CorrelationFact::UNPROVEN,
             }),
             11,
             "Expr::Subquery tag shifted"
@@ -6452,12 +6475,12 @@ mod serialize_expr_determinism {
         vec![
             Expr::Subquery {
                 plan: Box::new(subplan()),
-                correlation: crate::planner::Correlation::Unproven,
+                correlation: crate::planner::CorrelationFact::UNPROVEN,
             },
             Expr::Exists {
                 plan: Box::new(subplan()),
                 negated: true,
-                correlation: crate::planner::Correlation::Unproven,
+                correlation: crate::planner::CorrelationFact::UNPROVEN,
             },
             Expr::InSubquery {
                 expr: Box::new(Expr::Bound(Value::Numeric(
@@ -6465,7 +6488,7 @@ mod serialize_expr_determinism {
                 ))),
                 plan: Box::new(subplan()),
                 negated: false,
-                correlation: crate::planner::Correlation::Unproven,
+                correlation: crate::planner::CorrelationFact::UNPROVEN,
             },
         ]
     }

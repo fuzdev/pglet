@@ -4484,9 +4484,18 @@ pub(super) fn probe_residual_admitted(
     table: &str,
     alias: Option<&str>,
     schema: &Schema,
+    enclosing_comparison: &dyn Fn(&Expr, &Expr) -> bool,
 ) -> bool {
     !lowering_a_write()
-        || residual.is_none_or(|rest| dml_residual_is_certain(rest, table, alias, schema))
+        || residual.is_none_or(|rest| {
+            dml_residual_is_certain(rest, table, alias, schema, enclosing_comparison)
+        })
+}
+
+/// The `enclosing_comparison` judge of a level with no enclosing one: it admits nothing.
+#[cfg(feature = "index_acceleration")]
+pub(super) const fn no_enclosing_comparison(_: &Expr, _: &Expr) -> bool {
+    false
 }
 
 /// Build the WHERE-clause node, using an index probe when one applies.
@@ -4522,7 +4531,13 @@ fn plan_filter_or_index_scan(
         // 1. Equality probe — the most selective, so tried first.
         if let Some((index_oid, key_column, key_value, column_first, residual)) =
             find_index_equality(&predicate, table, alias.as_deref(), schema)
-            && probe_residual_admitted(residual.as_ref(), table, alias.as_deref(), schema)
+            && probe_residual_admitted(
+                residual.as_ref(),
+                table,
+                alias.as_deref(),
+                schema,
+                &no_enclosing_comparison,
+            )
         {
             let scan = Plan::IndexScan {
                 table: table.clone(),
@@ -4537,7 +4552,13 @@ fn plan_filter_or_index_scan(
         // 2. Range probe — bounded scan over a single-column index.
         if let Some((index_oid, key_column, lower, upper, residual)) =
             find_index_range(&predicate, table, alias.as_deref(), schema)
-            && probe_residual_admitted(residual.as_ref(), table, alias.as_deref(), schema)
+            && probe_residual_admitted(
+                residual.as_ref(),
+                table,
+                alias.as_deref(),
+                schema,
+                &no_enclosing_comparison,
+            )
         {
             let scan = Plan::IndexRangeScan {
                 table: table.clone(),
@@ -4626,9 +4647,9 @@ pub(super) fn dml_target_probe(
         bare => (bare, None),
     };
     (matches!(probe, Plan::IndexScan { .. })
-        && residual
-            .as_ref()
-            .is_none_or(|rest| dml_residual_is_certain(rest, table, alias, schema)))
+        && residual.as_ref().is_none_or(|rest| {
+            dml_residual_is_certain(rest, table, alias, schema, &no_enclosing_comparison)
+        }))
     .then(|| Box::new(probe))
 }
 
