@@ -336,7 +336,7 @@ inside a table.
 | ~~57~~ | **closed** — a `$N` whose type parse analysis cannot determine — `WHERE $1 IS NULL`, `count($1)`, `($1 IS NULL OR c = $1)` | `42P18` / `42P08` before any value is bound, at `Parse` on the native server | `42P18 could not determine data type of parameter $1`; `42P08` where a later occurrence types it | closed — the shapes still accepted or newly refused are row 276 | `params/undetermined_param_*`; `undetermined_param.rs`, the server's `Parse` test, the wasm and npm suites | cannot determine a parameter's type |
 | 276 | a null test (or `"any"` argument) ahead of the occurrence typing its parameter, where the plan cannot time them — a B-tree-lifted conjunct, a set operation's side, an `INSERT` row's or `SET` list's bare entry; a parameter typed only by an unmodelled OID; the refusal's rank | accepted; `42P18` where the typing is unseen; the refusal ahead of an error raised at execution | `42P08`; answers where the typing is unseen; the other error | **silent** — accepted where 18.6 refuses, the index members on the accelerated build only; **loud** where the typing is unseen (refused where 18.6 answers) and for the rank members (another SQLSTATE) | — no fixture: pglet answers where 18.6 errors, and `@profile-lock` cannot hold a profile-divergent member | The order of two occurrences is not always kept |
 | 183 | a `$N` whose type 18.6 takes from the other operand of `IN (…)`, `= ANY (ARRAY[…])`, `IN (SELECT …)` or `AT TIME ZONE`, or from an `IS TRUE` test — `SELECT $1 IN (1, 2)` | `ParameterDescription` OID `0`; a text `Bind` of `1` then answers `42883 text = integer` (`0A000` for `AT TIME ZONE`) | the other side's type (`23`, `20`, `1184`, `16`), and the answer | silent in the report, loud on the value path where the list is typed | — none | takes its type from the other operand |
-| 341 | a `$N` operand of an arithmetic operator, sent untyped — `$1 * 0`, `$1 + 1`, `a + $1`, `(SELECT …) + $1`, `(SELECT $1 + 1)` — in a select list, `WHERE`, `SET` or `VALUES` | no type inferred: `ParameterDescription` OID `0`; a text bind (the native server, a JS string through the wasm binding) is `42804 operator * requires numeric operands` | the other operand's type (`integer` for each spelling), and the answer | loud on the value path; silent in the report; a JS number through the wasm binding answers (row 288) | — none; the harness binds with the OIDs the server reports | infers no type across an arithmetic operator |
+| 341 | a `$N` operand of an arithmetic operator beside a `real` (`r * $1`), in `numeric ^ $1` or a temporal difference (`d - $1`), beside an operand nesting more than six operators, or in a pair 18.7 refuses at `Parse` — two unknown operands (`$1 + $2`), `date + $1`, `float8 % $1`, `$1 / interval` | untyped (`ParameterDescription` OID `0`), refused at execute: `42804 operator + requires numeric operands`, `42883` for the `%` | `real`, the operand's type, and the deep operand's; `42725 operator is not unique` (`42883` for `%` and `/`) at `Parse` | loud — another code, at another step; through the wasm binding the `real` member is decoded by its JS type (row 288) | — none; the harness binds with the OIDs the server reports | types a parameter across an arithmetic operator |
 | ~~345~~ | **closed** — a `$N` only a read-only `WITH` query the statement never reads holds — `WITH x AS (SELECT $1::jsonb AS a) SELECT 1` | was not counted (native `08P01` at `Bind`; the wasm binding refusing an object or array); now counted and typed from the query | counted and typed from the CTE (`{jsonb}`), the value read through that type | closed | `params/unread_cte_param_*`; `pglet_wasm_test.ts`'s unread-`WITH` test | counted no parameter of an unread `WITH` query |
 | 184 | an operator 18.6 resolves and pglet implements nothing for — `1 & 1`, `5 # 3`, `1 \| 2`, `jsonb #- '{a}'`, `jsonb @? '$.a'`, `@@`, prefix `~ 5`, `<->`, and `U&"x"`, whose `&` is now an operator rather than a name | `42883 operator does not exist: <left> <op> <right>`, at the statement's analysis | the operator's answer (`1`, `6`, `3`, `{}`, `t`, `t`, `-6`, `1.41…`) — and for `U&"x"` the identifier `x` | loud — an error where 18.6 answers | `operators/generic_operator_*.sql` (the refusal, its message, the prefix form and the trailing-sign rules) | operator pglet implements nothing for |
 | ~~58~~ | **closed** — a `sum`/`min`/`max` whose argument the executor walk types `text`, over a FROM whose relations are **all zero-column**, and any aggregate over the column such a projection emits | **closed** — the simple leg declared `701` over a `text` value against `Describe`'s `25`, and an enclosing aggregate's gate read that guess, so `sum`/`avg` answered one NULL row | `25` on both legs; `42883 function sum(text) does not exist` for the enclosing aggregate | closed — the residual is not this arm's: `sum(NULL)`/`avg(NULL)` answer a NULL row against 18.6's `42725`; `sum('abc')` is `42883` | `select/zero_column_relation_aggregate_declared_types.sql` + `select/zero_column_relation_sum_over_text_loud.sql`, and `executor::walker_pins`'s merged cell C | A zero-column relation reached an arm recorded dead |
@@ -354,7 +354,7 @@ inside a table.
 | 140 | a binary array parameter's header fields other than the dimension length — checked short of 18.6, and in another order | the element OID decides decoding (`42804` for an array OID); flags and lower bound unread; any `ndim` ∉ {0,1} one `0A000` | gates `ndim`, flags, element OID; gates and keeps the lower bound (`54000`, `[5:5]={hi}`); `22P03` / `42804` | **silent**, **loud under the wrong code**, or **loud where 18.6 accepts**, by member — the bullet's tables | — no fixture can bind raw bytes; `binary.rs`'s `multi_dim_array_rejected` is a neighbour control | a binary array header is checked short of 18.6's checks |
 | 269 | an unaliased scalar subquery, a bare or cast `$N`, or `NOT EXISTS (…)`, in a projection or `RETURNING` — `SELECT (SELECT count(*) FROM p)`, `SELECT $1` | `?column?` for the subquery, `$1` for the parameter, `exists` | the subquery's column name (`count`); `?column?` for `$N` and `NOT EXISTS`, `int4` for `$1::int` | **silent** (metadata) — through the npm package and `pg` the name is the row object's key | — a faithful fixture is red, the harness keying rows by column name | An unaliased scalar subquery or `$N` is named |
 | 270 | a query string holding more than one statement, sent without parameters through the npm package or the wasm bindings — `SELECT 1; SELECT 2` | `42601 syntax error: expected 1 statement, got 2`; none of them runs | the simple `Query` protocol runs each in turn; with parameters, `42601 cannot insert multiple commands into a prepared statement` | loud — nothing runs | — none found | take one statement per call |
-| 288 | a `$N` no rule types, bound to a JS `number` through the wasm binding — `SELECT -$1`, `abs($1)`, and `nullif`'s second argument: `nullif(n, $1)`, `nullif(n, n * $1)` over a number column | answers from the JS value: `-5` described `text`, `5` described `text`; bound a fraction, `nullif` hands back a `numeric` or `bigint` `n` as a `double precision` under `n`'s declared type | `42725 operator is not unique: - unknown`; `abs` answers `5` as `double precision`; `nullif` types the parameter from `n` and answers `n`'s own value, `22P02` for a fraction beside an integer `n` | **silent** — an answer where 18.6 refuses, or under another declared type, and the `nullif` members **write**; the native server refuses each bound number (`0A000`, `42883`, `42804`) | — none; a faithful fixture is red, and the fixture harness binds wire text and binary values rather than JS ones | decoded by its JS runtime type |
+| 288 | a `$N` no rule types, bound to a JS `number` through the wasm binding — `SELECT -$1`, `abs($1)`, and `nullif`'s second argument: `nullif(n, $1)` over a number column | answers from the JS value: `-5` described `text`, `5` described `text`; bound a fraction, `nullif` hands back a `numeric` or `bigint` `n` as a `double precision` under `n`'s declared type | `42725 operator is not unique: - unknown`; `abs` answers `5` as `double precision`; `nullif` types the parameter from `n` and answers `n`'s own value, `22P02` for a fraction beside an integer `n` | **silent** — an answer where 18.6 refuses, or under another declared type, and the `nullif` members **write**; the native server refuses each bound number (`0A000`, `42883`, `42804`) | — none; a faithful fixture is red, and the fixture harness binds wire text and binary values rather than JS ones | decoded by its JS runtime type |
 
 **Resource limits**
 
@@ -10818,39 +10818,16 @@ inside a table.
     were loud and are **silent**: `SELECT COALESCE(e, $1), COALESCE(f + 0, $1)` over an
     enum `e`, bound `'7'`, is `42804` on 18.6 and was `22P02 invalid input value for
     enum`; it answers now, the row whose `e` is NULL holding `7` in the enum's column.
-  - **An unknown operand of arithmetic is typed by no reader — silent, and moved beside
-    an exact aggregate.** 18.6 converts a `$N` or an untyped `NULL` under `+ - * /` to
-    its sibling operand's type; nothing here converts it, and the parameter is described
-    with no type. Over the wire a bound value arrives as text and the operator is
-    `42804 operator + requires numeric operands` where 18.6 answers, and bound NULL it
-    answers NULL. Through the embed and the npm package a JS number binds as its own
-    type — whole, a `bigint`; fractional, a `double precision` — and the operator
-    returns that type's value: `price * $1` over a `numeric` `price` bound `0.1` is a
-    `double precision`. So the readers do not type the operator at its sibling's type: a
-    branch read so matched its fold's target and was left uncast, `COALESCE(price * $1,
-    price)` handing a JS number under a `numeric` declaration where the cast to the
-    target answers `0.15`
-    (`undetermined_param::a_fold_over_an_unknown_operand_declares_the_type_its_values_have`).
-    `nullif` with that operator as its second argument is not held together so: the
-    first argument comes back as a `double precision` under its own declared type
-    (row 288). Beside an integer constant the branch is cast to `integer` — row 65's
-    cast of a branch the pass cannot type, taken here from the answers and not traced —
-    so the product is rounded, and it writes. Through the npm package, over a `numeric`
-    `price` holding `1.5`, `19.99` and `0.1234567890123456789`: `COALESCE(price * $1,
-    0)` bound `0.1` is `23` `0`, `2`, `0`
-    against 18.6's `1700` `0.15`, `1.999`, `0.01234567890123456789`, and bound the whole
-    number `2` it is `23` `3`, `40`, `0` against `1700` `3.0`, `39.98`,
-    `0.2469135780246913578`; `greatest(price * $1, 0)` and `CASE WHEN true THEN price *
-    $1 ELSE 0 END` bound `0.1` are the same `23` `0`, `2`, `0`; `UPDATE p SET price =
-    COALESCE(price * $1, 0)` bound `0.9` stores `1`, `18`, `0` where 18.6 stores `1.35`,
-    `17.991`, `0.11111111011111111101`; and over an `integer` `qty` holding `3`, `7`, `9`,
-    `COALESCE(qty * $1, 0)` bound `0.5` is `2`, `4`, `4` where 18.6 refuses the fraction
-    (`22P02`). Beside a `numeric` sibling the type is kept and the digits are a float's:
-    `COALESCE(price * $1, 0.0)` bound `0.1` is `1700` `0.15`, `1.999`,
-    `0.0123456789012346`. The cast parameter (`price * $1::numeric`) answers as 18.6
-    does in the `SELECT` and the `UPDATE` spellings. Over the wire each uncast spelling
-    is `42804 operator * requires numeric operands`, and `COALESCE(price * $1, 0)` bound
-    `NULL` answers `0` under `23` against `1700`.
+  - **An unknown operand of arithmetic: a `$N` is typed now, an untyped `NULL` is typed
+    by no reader.** 18.6 converts a `$N` or an untyped `NULL` under `+ - * /` to its
+    sibling operand's type. A `$N` there is typed so here too, since row 341's repair: it
+    is described and bound at that type, and the computed reach reads the operator as
+    `T op T`, so `COALESCE(price * $1, 0)` over a `numeric` `price` bound `0.9` is `1700`
+    `17.991` as on 18.6, where it was `23` `18` through the npm package and `42804` over
+    the wire, and `COALESCE(price * $1, price)` is a `numeric` again
+    (`undetermined_param::a_fold_over_an_unknown_operand_declares_the_type_its_values_have`,
+    `params/arith_param_fold_beside_int_constant`). An untyped `NULL` operand is still
+    converted by nothing, so the operator over one is untyped.
     The branch is one no reach types, with that class's members: `SELECT
     COALESCE(avg(x), max(f) + $1) FROM (VALUES (1), (4)) v(x), t` bound NULL, and its
     `max(f) + NULL` spelling, are `1700` `2.5000000000000000` against 18.6's `701`
@@ -21745,7 +21722,6 @@ inside a table.
   | `SELECT -$1 AS n`, bound `5` (and `1.5`) | `-5` (`-1.5`), described `text` | `0A000 … negation not supported for type: Text("5")` | `42725 operator is not unique: - unknown` |
   | `SELECT -$1 = -5 AS n`, bound `5` | `t` | `0A000` | `42725` |
   | `SELECT abs($1) AS n`, bound `-5` | `5`, described `text` | `0A000 … abs() requires a numeric argument` | `5`, `double precision` |
-  | `SELECT $1 + 1 AS n`, bound `2 ** 63` | `9.223372036854776e+18`, described `integer` | `42804` | `22003 … out of range for type integer` |
 
   The same statements bound a JS **string** (`'5'`) or a `bigint` are `0A000` through the
   npm package too, and `-$1::int` answers `-5` on each. Bound `null`, `SELECT -$1` answers
@@ -21753,8 +21729,9 @@ inside a table.
   — an answer where 18.6 refuses, or a value described under a type 18.6 does not give
   it; the native server, which decodes an untyped parameter as text, is loud for each bound
   number. Reach:
-  ordinary for the npm package. The npm README's *Known differences* names the `2 ** 63`
-  member. No fixture: a faithful one is red, and the fixture harness binds wire text and
+  ordinary for the npm package. The arithmetic members (`SELECT $1 + 1` bound `2 ** 63`,
+  `nullif(n, n * $1)`) closed with row 341: the operator types the parameter, which then
+  binds at that type. No fixture: a faithful one is red, and the fixture harness binds wire text and
   binary values rather than JS ones.
   A **byte view** at such a position is decoded as text — its bytes read as characters,
   `22021` where they are not UTF-8 — which is 18.6's answer wherever 18.6 answers
@@ -23087,24 +23064,59 @@ inside a table.
   reserving the word in the lexer, which every place that reads it as a word then has to
   take as the keyword. No fixture: a faithful one is red.
 
-- **341 · pglet infers no type across an arithmetic operator.** A `$N` sent untyped beside
-  an arithmetic operator takes its type from the other operand on 18.7 and from nothing
-  here (`param_types.rs` has no rule there; `docs/param_binding.md` § Deferred / known
-  gaps). Measured on `main` three ways: the inference walk (`infer_param_types`) leaves
-  each of the spellings below `None`; the native server, bound the text `5`, is
-  `42804 operator * requires numeric operands` (`+` for the others); the wasm binding is
-  `42804` bound the JS string `'5'` and answers bound the number `5`, which it decodes by
-  its JS type (row 288). 18.7's `PREPARE` reports `{integer}` for every one and answers:
-  `SELECT $1 * 0`, `SELECT 0 * $1`, `SELECT $1 + 1`, `SELECT a + $1 FROM t` over an `INT`
-  `a`, `… WHERE a = $1 * 0`, `SELECT (SELECT 1) + $1`, `SELECT $1 + (SELECT 1)`,
-  `SELECT (SELECT $1 + 1)`, `UPDATE t SET a = $1 * 0`, `UPDATE t SET a = (SELECT 1) + $1`,
-  `UPDATE t SET a = (SELECT $1 + 1)`, and `INSERT INTO t (a) VALUES ($1 * 0)`. A cast on
-  the parameter (`$1::int * 0`) or a declared OID types it, as on 18.7. A driver that
-  checks the `ParameterDescription`, or that types from it, refuses or mis-sends each.
-  Row 183 is the same report for a `$N` beside `IN`, `ANY`, `AT TIME ZONE` and `IS TRUE`.
-  **Loud** on the value path where the bound value is text; silent in the report. Reach:
-  ordinary, wherever a consumer adds a parameter to a number without a cast. No fixture:
-  the harness binds with the OIDs the server reports (`tests/README.md` § `@param`).
+- **341 · pglet types a parameter across an arithmetic operator, but where its own
+  declared types disagree, beside a deep operand, and in the pairs 18.7 refuses.** 18.7 resolves `unknown op T` to `T op T` where that operator
+  exists, else to the one candidate left, and refuses the pair at `Parse` where none or
+  several are left. pglet had no rule there, so every `$N` beside an arithmetic operator
+  was untyped: the native server read a bound value as text and refused it `42804`, and
+  the wasm binding decoded it by its JS type. Measured on `main` before the repair:
+  `SELECT $1 * 0`, `$1 + 1`, `a + $1`, `(SELECT 1) + $1`, `(SELECT $1 + 1)`, `UPDATE t SET
+  a = $1 * 0` and `INSERT … VALUES ($1 * 0)` each left `$1` untyped where 18.7 reports
+  `{integer}` and answers.
+
+  **What closed the class.** `param_types.rs`'s `arithmetic_param_type` holds 18.7's
+  answers for `+ - * / % ^` and the `mod` / `power` / `pow` spellings: beside a number
+  type `T` other than `real` the parameter is `T` (`%` only beside an exact one), `^`
+  beside an integer or a `double precision` is `double precision`; `timestamptz`,
+  `timestamp` and `time` `+ $1` are `interval`, `interval ± $1` `interval`, `interval *
+  $1` and `interval / $1` `double precision`. The other operand's type is the one the
+  comparison rule already reads (a column, a literal — `2147483648` `bigint`, `1.5` `numeric` — a cast, a scalar subquery,
+  an aggregate, a nested operator). The coercion pass's computed reach reads the
+  operator over a bare `$N` beside a typed operand as `T op T`, so a fold around it is
+  typed as 18.7 types it: `COALESCE(price * $1, 0)` over a `numeric` `price` bound `0.9`
+  is `17.991`, where it was `18` through the npm package. Measured against 18.7's
+  `PREPARE` over every spelling above and the temporal and `^`/`%` ones, the types agree;
+  the values agree through the native server (the shapes above, the folds, an `UPDATE`
+  increment) but for row 324's `22P02` for an integer out of range, which now reaches
+  `SELECT $1 + 1` bound `2 ** 63` through the npm package too (18.7 `22003`).
+
+  **Open: where the declared-type walkers disagree with 18.7.** 18.7 types `r * $1`
+  over a `real` `r` as `real`, `n ^ $1` over a `numeric` as `numeric`, and `ts - $1`,
+  `d - $1` as the operand's own type (the difference is then an `interval` or an
+  `integer`). Here the parameter stays untyped, because the declared-type walkers read
+  `real op unknown` as `double precision` and the planner walker `numeric ^ unknown` as
+  `double precision` (row 54's members), and `d - unknown` as a `date`; a parameter bound
+  at 18.7's type would hand a value of another type under that declaration. Measured:
+  `COALESCE(w * $1, w)` declared `double precision` over `real` values through the embed,
+  which `undetermined_param`'s fold test refused, and `n ^ $1` refused by tokio-postgres
+  (`error deserializing column`) over the wire. Closing these means typing a `$N` operand
+  on both walkers, row 54's own rung. Until then the native server refuses a bound value
+  `42804` and the wasm binding decodes it by its JS type, as before.
+
+  **Open: a deep sibling.** The other operand is read only where it nests at most six
+  arithmetic operators on any path (`param_types.rs`'s `arithmetic_within`), since each
+  node of an operator chain reads its sibling and an unbounded read made `$1 + $1 + …`
+  quadratic; beside a deeper operand the parameter stays untyped, where 18.7 types it
+  (`$1 + (a + 1 + 1 + 1 + 1 + 1 + 1 + 1)` is `{integer}` there).
+
+  **Open: the pairs 18.7 refuses at `Parse`.** `SELECT $1 + $2` and `$1 + $1` (`42725
+  operator is not unique: unknown + unknown`), `date + $1` (`42725`), `float8 % $1` and
+  `real % $1` (`42883 operator does not exist`) and `$1 / interval` (`42883`) leave the
+  parameter untyped here, and the statement is refused at execute: `42804 operator +
+  requires numeric operands` for the `+` and `/` members, `42883` for the `%` one.
+  **Loud** — another code, at `Execute` rather than `Parse`. Reach: rare. No fixture: the
+  harness binds with the OIDs the server reports. Fixtures for the closed class:
+  `params/arith_param_*`; the wasm suite's arithmetic test holds the JS-value members.
 
 - **342 · pglet reads no `ON CONSTRAINT` arbiter.** `INSERT INTO oc VALUES (1, 2) ON
   CONFLICT ON CONSTRAINT oc_pk DO NOTHING`, and the `DO UPDATE SET v = excluded.v`

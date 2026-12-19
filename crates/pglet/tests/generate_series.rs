@@ -180,8 +180,6 @@ fn what_is_declined_is_feature_not_supported() {
         "SELECT * FROM generate_series(now(), now(), '1 day')",
         "SELECT * FROM generate_series(now(), now(), '1 day', 'UTC')",
         "SELECT * FROM generate_series('2024-01-01'::date, '2024-01-02', '1 day')",
-        // An argument whose type is not known as written: an operator over a `$N`.
-        "SELECT * FROM generate_series(1, $1 + 1)",
         // The `bigint` literal 18.6 reads as one constant, which pglet reads as a
         // negated `numeric`.
         "SELECT * FROM generate_series(-9223372036854775808, -9223372036854775807)",
@@ -213,6 +211,14 @@ fn a_bound_parameter_takes_the_overload_type() {
             TypeOid::Int8,
             Value::Int8(4),
             4,
+        ),
+        // An operator over a `$N` types it from its other operand, and the argument
+        // with it.
+        (
+            "SELECT * FROM generate_series(1, $1 + 1)",
+            TypeOid::Int4,
+            Value::Int4(2),
+            3,
         ),
     ] {
         let seen = RefCell::new(Vec::new());

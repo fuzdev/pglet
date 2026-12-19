@@ -436,18 +436,11 @@ The [ledger](https://github.com/fuzdev/pglet/blob/main/EDGES.md) records the res
   (`2024-01-01T22:04:05.678-05:00`); inside an array bound to such a parameter likewise, and a
   `bytea` stores that text's bytes. An object with a `toPostgres` method bound to a text parameter
   is sent as its JSON (`pg` calls the method). Pass the string you mean.
-- **A JS number of 2^63 or more in arithmetic is read as a float.** `SELECT n + $1` or `SELECT $1 + 1` bound to
-  `2 ** 63` answers `9.223372036854776e+18`, where PostgreSQL refuses the value for an integer (`22003`) or adds it
-  exactly to a `numeric`. Cast the parameter (`$1::numeric`).
-- **`nullif(col, $1)` with a fractional JS number returns a JS number.** `nullif(price, $1)` and `nullif(price,
-  price * $1)` return a `numeric` column's value as a `number` (an `UPDATE` stores it so), where PostgreSQL
-  returns the column's own value; cast the parameter (`$1::numeric`).
-- **A fractional JS number multiplied into a `numeric` column is computed as a float, and beside an integer
-  constant the product — a whole JS number's too — is rounded to a whole number.** `UPDATE t SET price = price *
-  $1` bound `0.9` stores fifteen significant digits of the product; `COALESCE(price * $1, 0)` returns — and an
-  `UPDATE` stores — a whole number (`19.99 * 0.9` becomes `18`), as `greatest(price * $1, 0)` and `CASE WHEN …
-  THEN price * $1 ELSE 0 END` return one, where PostgreSQL computes in `numeric`. Cast the parameter
-  (`$1::numeric`).
+- **An integer out of range is refused under another code.** `SELECT $1 + 1` bound to `2 ** 63` is `22P02`,
+  where PostgreSQL answers `22003`; both refuse it.
+- **`nullif(col, $1)` with a fractional JS number returns a JS number.** `nullif(price, $1)` returns a `numeric`
+  column's value as a `number` (an `UPDATE` stores it so), where PostgreSQL returns the column's own value; cast
+  the parameter (`$1::numeric`).
 - **`unnest(…)` in `FROM` cannot read a table listed before it.** `FROM t, unnest(t.tags) AS u` is refused
   (`42703`). Inside a subquery, `FROM t, unnest(tags) AS u` reads the outer query's `tags` if it has a column of
   that name — and `unnest(t.tags)` does too if the outer query also reads `t` under that name — where PostgreSQL

@@ -95,6 +95,32 @@ test("wasm queryParams - typed binding (text/array/jsonb/uuid/null)", () => {
   assert_equal(nulls.rows.map((r: { name: string }) => r.name), ["bob"]);
 });
 
+test("wasm queryParams - a parameter beside an arithmetic operator takes its sibling's type", () => {
+  // 18.7 resolves `unknown op T` to `T op T`, so the bound value is read as `T`: a JS
+  // string beside an integer answers, a fraction beside a `numeric` stays exact, and a
+  // fraction beside an integer is refused (`EDGES.md` row 341).
+  const db = new mod.PgletBtree();
+  db.exec(`CREATE TABLE ar (i INT, price NUMERIC)`);
+  db.exec(`INSERT INTO ar VALUES (2, 19.99)`);
+  const code = (run: () => unknown): string | undefined => {
+    try {
+      run();
+    } catch (e) {
+      return (e as { code?: string }).code;
+    }
+  };
+  const v = (sql: string, params: unknown[]) =>
+    db.queryParams(sql, params).rows.map((r: { v: unknown }) => r.v);
+  assert_equal(v(`SELECT $1 + 1 AS v`, ["5"]), [6]);
+  assert_equal(v(`SELECT (SELECT 1) + $1 AS v`, ["5"]), [6]);
+  assert_equal(v(`SELECT i * $1 AS v FROM ar`, [3]), [6]);
+  assert_equal(v(`SELECT price * $1 AS v FROM ar`, [0.9]), ["17.991"]);
+  assert_equal(v(`SELECT COALESCE(price * $1, 0) AS v FROM ar`, [0.9]), ["17.991"]);
+  assert_equal(code(() => db.queryParams(`SELECT i + $1 AS v FROM ar`, [1.5])), "22P02");
+  db.queryParams(`UPDATE ar SET i = i + $1`, ["5"]);
+  assert_equal(v(`SELECT i AS v FROM ar`, []), [7]);
+});
+
 test("wasm queryParams - a parameter only an unread WITH query holds is typed from it", () => {
   // 18.7 analyses every `WITH` query, read or not, so `$1` here is the cast's type:
   // a JS object binds as `jsonb` and an array as `int[]`, and `abc` bound to an `int` is

@@ -183,24 +183,26 @@ fn an_insert_select_entry_is_bound_as_its_target_column() {
 
 /// The value the wasm bindings bind for a JS number: decoded as the inferred type where
 /// the statement gives its parameter one, and by the number's own kind where it does
-/// not — whole, an `int8`; fractional, a `float8`.
-fn js_number(n: f64, inferred: Option<TypeOid>) -> Value {
+/// not — whole, an `int8`; fractional, a `float8`. A fraction bound to an integer type
+/// is the binding's refusal, `22P02`.
+fn js_number(n: f64, inferred: Option<TypeOid>) -> Result<Value, String> {
     let whole = n.fract() == 0.0;
     #[expect(
         clippy::cast_possible_truncation,
         reason = "the test binds small whole numbers"
     )]
-    match inferred {
+    Ok(match inferred {
         Some(TypeOid::Int2) if whole => Value::Int2(n as i16),
         Some(TypeOid::Int4) if whole => Value::Int4(n as i32),
         Some(TypeOid::Int8) | None if whole => Value::Int8(n as i64),
+        Some(TypeOid::Int2 | TypeOid::Int4 | TypeOid::Int8) => return Err("22P02".into()),
         Some(TypeOid::Float4) => Value::Float4(n as f32),
         Some(TypeOid::Numeric) => {
             Value::Numeric(pglet_sql::types::PgNumeric::parse(&n.to_string()).expect("a numeric"))
         }
         Some(TypeOid::Float8) | None => Value::Float8(n),
         Some(other) => panic!("no JS number binds as {other:?}"),
-    }
+    })
 }
 
 /// The first column of `sql`'s rows with `$1` bound as [`js_number`] binds `number`
@@ -212,7 +214,10 @@ fn declared_and_values(
     number: Option<f64>,
 ) -> Result<(TypeOid, Vec<Value>), String> {
     let outcome = db.execute_bound(sql, 0, |inferred| {
-        Ok::<_, !>(number.map_or_default(|n| vec![Some(js_number(n, inferred[0]))]))
+        number.map_or_else(
+            || Ok(Vec::new()),
+            |n| js_number(n, inferred[0]).map(|v| vec![Some(v)]),
+        )
     });
     match outcome {
         Ok(result) => Ok((
@@ -220,13 +225,14 @@ fn declared_and_values(
             result.rows.iter().map(|row| row[0].clone()).collect(),
         )),
         Err(BoundExecError::Engine(e)) => Err(e.sqlstate().to_string()),
+        Err(BoundExecError::Bind(code)) => Err(code),
     }
 }
 
 /// Every value an operator over an **unknown operand** hands a fold is of the type the
-/// fold declares. No reading types the unknown — an untyped `$N`, an untyped `NULL` — so
-/// nothing converts it to its sibling operand's type, and the operator returns what the
-/// bound value makes it: a `numeric` times a bound `0.1` is a `double precision`. Read
+/// fold declares. An untyped `$N` beside a typed operand now takes that operand's type, as
+/// on 18.7, but an untyped `NULL` is still read as no type, so nothing converts it to its
+/// sibling operand's type, and the operator returns what the operand makes it. Read
 /// at the sibling's type, such a branch matched its fold's target and was left uncast —
 /// a `double precision` under a `numeric` declaration, an `int8` under an `integer`, a
 /// `double precision` under a `real`, an `integer` under a `date` — which this host hands

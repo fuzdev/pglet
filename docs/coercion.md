@@ -285,12 +285,12 @@ also what describes it. `COALESCE($1, f + 0)` is `double precision` and its para
 `double precision` one. Before, the set was left as written, the parameter was described
 with no type, and its text was sent under the other branch's declaration.
 
-An unknown **operand** of `+ - * /` is different. 18.6 converts it to its sibling
-operand's type, and nothing here does, so the operator returns whatever the bound value
-makes it (a `numeric` times a `double precision` bound through the embed is a
-`double precision`), and the branch readers don't type it. `max(f) + $1` is a branch no
-reach types, cast to its fold's target like any other, and `avg(i + NULL)` is an `avg`
-over no certain integer. A `$N` used more than once is unknown at each use, where 18.6
+An unknown **operand** of `+ - * / % ^` is different. 18.6 converts it to its sibling
+operand's type. A `$N` there is typed so too: the parameter inference gives it the type
+18.6 resolves (`EDGES.md` row 341), it is bound at that type, and the computed reach reads
+the operator over a typed sibling as `T op T` (`COALESCE(price * $1, 0)` over a `numeric`
+`price` is `numeric`). An untyped `NULL` is converted by nothing, so the operator over one
+is untyped and `avg(i + NULL)` is an `avg` over no certain integer. A `$N` used more than once is unknown at each use, where 18.6
 fixes its type at the first (`EDGES.md` row 54).
 
 **A set the readers type only in part keeps the target it had before** (`set_reach`).

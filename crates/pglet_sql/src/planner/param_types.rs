@@ -303,7 +303,7 @@ struct Inference {
     /// `($1 IS NULL OR name = $1)` is `42P08`, both measured.
     ///
     /// It is deliberately **not** "inference left the slot `None`": this module types
-    /// fewer positions than 18.6 does (no type crosses an arithmetic operator), and a
+    /// fewer positions than 18.6 does (`EDGES.md` rows 12 and 183), and a
     /// refusal keyed on that would refuse statements 18.6 answers.
     first_unresolved: Vec<Option<AnalysisPosition>>,
     /// Whether the walk is inside a conjunct the planner **lifted** out of a `WHERE`
@@ -1528,6 +1528,33 @@ impl Inference {
                             self.record(*index, TypeOid::Text, PRIO_CONTEXT);
                         }
                     }
+                } else if matches!(
+                    op,
+                    BinaryOp::Add
+                        | BinaryOp::Sub
+                        | BinaryOp::Mul
+                        | BinaryOp::Div
+                        | BinaryOp::Mod
+                        | BinaryOp::Pow
+                        | BinaryOp::ModFn
+                        | BinaryOp::PowerFn
+                        | BinaryOp::PowFn
+                ) {
+                    // `unknown op T`, and its call spellings `mod` / `power` / `pow`: 18.6
+                    // tries `T op T` first, then the one candidate left (`ts + $1` is
+                    // `interval`, `n ^ $1` `numeric`, `b ^ $1` `float8`);
+                    // [`arithmetic_param_type`]. Two unknown operands are `42725` there
+                    // and stay untyped here.
+                    for (side, other, on_right) in [(left, right, false), (right, left, true)] {
+                        if let Expr::Parameter { index } = side.as_ref()
+                            && arithmetic_within(other, ARITHMETIC_SIBLING_DEPTH)
+                            && let Some(t) = self
+                                .infer_col_type(other, schema, table)
+                                .and_then(|t| arithmetic_param_type(*op, t, on_right))
+                        {
+                            self.record(*index, t, PRIO_CONTEXT);
+                        }
+                    }
                 } else if matches!(op, BinaryOp::Concat) {
                     // `text || text`: a parameter operand of string concatenation is
                     // text, regardless of the other operand (the spine's `LIKE $1 ||
@@ -2201,6 +2228,56 @@ impl Inference {
     }
 }
 
+/// How deep an arithmetic sibling is read for a `$N` operand's type
+/// ([`arithmetic_within`]).
+const ARITHMETIC_SIBLING_DEPTH: u32 = 6;
+
+/// Whether `expr` nests no more than `depth` arithmetic operators on any path, so typing
+/// it costs a bounded walk. Each node of an operator chain reads its sibling, and an
+/// unbounded read made `$1 + $1 + …` quadratic; a parameter beside a deeper operand stays
+/// untyped (`EDGES.md` row 341).
+fn arithmetic_within(expr: &Expr, depth: u32) -> bool {
+    match expr {
+        Expr::BinaryOp { left, right, .. } => {
+            depth > 0 && arithmetic_within(left, depth - 1) && arithmetic_within(right, depth - 1)
+        }
+        Expr::Negate(inner) | Expr::UnaryPlus(inner) => arithmetic_within(inner, depth),
+        _ => true,
+    }
+}
+
+/// The type 18.6 resolves an `unknown` operand of the arithmetic operator `op` to,
+/// beside an operand of type `t` — the operator `t op t` where one exists, else the
+/// one candidate the resolution leaves; `None` where it refuses (`float8 % unknown`
+/// is `42883`, `date + unknown` `42725`) or pglet has no rule. `on_right` is the
+/// unknown's side: an interval divides by a number, and nothing divides by one here.
+///
+/// `None` too where the declared-type walkers read `t op unknown` otherwise than 18.6
+/// resolves it, since a parameter bound at 18.6's type would hand a value of another
+/// type under the walkers' declaration: beside a `real` (18.6 `real`, the walkers
+/// `double precision`, `EDGES.md` row 54), `numeric ^ unknown` (18.6 `numeric`, the
+/// planner walker `double precision`, row 54), and the `date`, timestamp and `time`
+/// differences (18.6 the operand's type, the walkers a `date` or a timestamp).
+pub const fn arithmetic_param_type(op: BinaryOp, t: TypeOid, on_right: bool) -> Option<TypeOid> {
+    use TypeOid::{
+        Float4, Float8, Int2, Int4, Int8, Interval, Numeric, Time, Timestamp, Timestamptz,
+    };
+    match (op.operator_form(), t) {
+        (BinaryOp::Pow, Int2 | Int4 | Int8 | Float4 | Float8) | (BinaryOp::Mul, Interval) => {
+            Some(Float8)
+        }
+        (BinaryOp::Mod, Int2 | Int4 | Int8 | Numeric)
+        | (
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div,
+            Int2 | Int4 | Int8 | Numeric | Float8,
+        )
+        | (BinaryOp::Add | BinaryOp::Sub, Interval) => Some(t),
+        (BinaryOp::Add, Timestamptz | Timestamp | Time) => Some(Interval),
+        (BinaryOp::Div, Interval) if on_right => Some(Float8),
+        _ => None,
+    }
+}
+
 /// A bare `NULL` literal — the operand that makes an `IS [NOT] DISTINCT FROM` a null
 /// test ([`Inference::queue_operands`]).
 const fn is_null_literal(expr: &Expr) -> bool {
@@ -2622,15 +2699,17 @@ mod tests {
         // these are statements beside them that a fixture cannot hold, because this
         // engine reports no OID for a parameter it does accept there.
         let schema = indexed_users();
-        for sql in [
-            // No type crosses an arithmetic operator here, so `$1` is `None` — and the
-            // statement is 18.6's to answer: the operator typed the parameter.
-            "SELECT id FROM users WHERE id = $1 + 1 OR $1 IS NULL",
-            "SELECT count(DISTINCT $1) FROM users",
-        ] {
-            assert_eq!(refusal(&schema, sql, &[]), None, "{sql}");
-            assert_eq!(infer_unhinted(&schema, sql), vec![None], "{sql}");
-        }
+        let sql = "SELECT count(DISTINCT $1) FROM users";
+        assert_eq!(refusal(&schema, sql, &[]), None, "{sql}");
+        assert_eq!(infer_unhinted(&schema, sql), vec![None], "{sql}");
+        // The operator types the parameter ahead of the null test, as on 18.6.
+        let sql = "SELECT id FROM users WHERE id = $1 + 1 OR $1 IS NULL";
+        assert_eq!(refusal(&schema, sql, &[]), None, "{sql}");
+        assert_eq!(
+            infer_unhinted(&schema, sql),
+            vec![Some(TypeOid::Int4)],
+            "{sql}"
+        );
         assert_eq!(
             refusal(&schema, "SELECT id FROM users WHERE $1 IS NULL", &[]),
             Some(("42P18".to_string(), 1))
@@ -3345,10 +3424,8 @@ mod tests {
     fn on_conflict_arbiter_positions_type_their_params() {
         // The arbiter carries two parameter positions of its own, and neither is part of
         // the action. A partial-index predicate types by the ordinary comparison-sibling
-        // rule (18.6: `{bigint}`); a key **expression** does not, because pglet infers no
-        // type across an arithmetic operator — the documented divergence class
-        // (`docs/param_binding.md`) — so what this test asserts there is the **count**, and
-        // the explicit cast is the spelling that types it (18.6 reports `{integer}` for
+        // rule (18.6: `{bigint}`); a key **expression** types it from the arithmetic
+        // operator's other operand, written bare or cast (18.6 reports `{integer}` for
         // both spellings).
         let schema = on_conflict_probe();
         assert_eq!(
@@ -3365,8 +3442,8 @@ mod tests {
                 "INSERT INTO oc_probe (id, v) VALUES (1, 'a') \
                  ON CONFLICT ((id + $1)) DO NOTHING"
             ),
-            vec![None],
-            "an arithmetic key expression counts the param without typing it"
+            vec![Some(TypeOid::Int4)],
+            "an arithmetic key expression types the param from its other operand"
         );
         assert_eq!(
             infer_unhinted(

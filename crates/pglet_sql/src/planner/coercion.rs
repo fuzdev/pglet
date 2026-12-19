@@ -4680,32 +4680,59 @@ fn computed_branch_type(
     let numeric = |e: &Expr| operand(e).filter(|t| is_numeric_category(*t));
     match expr {
         // `mod(…)` / `power(…)` / `pow(…)` are typed as the operator each is.
-        Expr::BinaryOp { left, op, right } => match op.operator_form() {
-            // Both operands typed. An operand of unknown type — an untyped `NULL`, a `$N` —
-            // leaves the operator untyped: nothing converts the unknown to its sibling's
-            // type, so the value the operator returns is whatever the bound value makes
-            // it, and a branch read at the sibling's type would be left uncast under a
-            // declaration its value need not have.
-            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => {
-                match (operand(left)?, operand(right)?) {
-                    // A date less a date is a count of days.
-                    (TypeOid::Date, TypeOid::Date) if *op == BinaryOp::Sub => Some(TypeOid::Int4),
-                    (l, r) if is_numeric_category(l) && is_numeric_category(r) => {
-                        arith_result_type(*op, l, r)
-                    }
-                    _ => None,
-                }
+        Expr::BinaryOp { left, op, right } => {
+            // A bare `$N` beside a typed operand takes the type the parameter inference
+            // gives it (`param_types::arithmetic_param_type`), and is bound at it. An
+            // untyped `NULL` leaves the operator untyped: nothing converts it to its
+            // sibling's type, so a branch read at the sibling's type would be left uncast
+            // under a declaration its value need not have.
+            if !matches!(
+                op.operator_form(),
+                BinaryOp::Add
+                    | BinaryOp::Sub
+                    | BinaryOp::Mul
+                    | BinaryOp::Div
+                    | BinaryOp::Mod
+                    | BinaryOp::Pow
+            ) {
+                return None;
             }
-            // 18.6 registers no float `%`, so only an exact pair is typed.
-            BinaryOp::Mod => numeric(left)
-                .zip(numeric(right))
-                .and_then(|(l, r)| arith_result_type(BinaryOp::Mod, l, r))
-                .filter(|t| !matches!(t, TypeOid::Float4 | TypeOid::Float8)),
-            BinaryOp::Pow => numeric(left)
-                .zip(numeric(right))
-                .map(|(l, r)| pow_result_type(numeric_family_result(l, r))),
-            _ => None,
-        },
+            // Each operand is read once: reading one again as the other's sibling made a
+            // chain's read exponential.
+            let (read_left, read_right) = (operand(left), operand(right));
+            let param_type = |e: &Expr, sibling: Option<TypeOid>, on_right: bool| {
+                sibling
+                    .filter(|_| matches!(e, Expr::Parameter { .. }))
+                    .and_then(|t| super::param_types::arithmetic_param_type(*op, t, on_right))
+            };
+            let left_type = read_left.or_else(|| param_type(left, read_right, false));
+            let right_type = read_right.or_else(|| param_type(right, read_left, true));
+            let numeric_pair = left_type
+                .zip(right_type)
+                .filter(|(l, r)| is_numeric_category(*l) && is_numeric_category(*r));
+            match op.operator_form() {
+                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => {
+                    match (left_type?, right_type?) {
+                        // A date less a date is a count of days.
+                        (TypeOid::Date, TypeOid::Date) if *op == BinaryOp::Sub => {
+                            Some(TypeOid::Int4)
+                        }
+                        (l, r) if is_numeric_category(l) && is_numeric_category(r) => {
+                            arith_result_type(*op, l, r)
+                        }
+                        _ => None,
+                    }
+                }
+                // 18.6 registers no float `%`, so only an exact pair is typed.
+                BinaryOp::Mod => numeric_pair
+                    .and_then(|(l, r)| arith_result_type(BinaryOp::Mod, l, r))
+                    .filter(|t| !matches!(t, TypeOid::Float4 | TypeOid::Float8)),
+                BinaryOp::Pow => {
+                    numeric_pair.map(|(l, r)| pow_result_type(numeric_family_result(l, r)))
+                }
+                _ => None,
+            }
+        }
         Expr::Negate(inner) | Expr::UnaryPlus(inner) => numeric(inner),
         Expr::MathFn { func, args } => args
             .first()

@@ -121,14 +121,20 @@ is never mutated to bind, so a prepared statement keeps one immutable plan.
   types and never reads `ParameterDescription`, so it only sees a parameter OID through a
   `Bind` that fails.
 
-  **No type crosses an arithmetic operator**, and none crosses its call spellings
-  `mod($1, 5)` and `power($1, 2)` either. It's worth saying next to the contexts above,
-  because it takes the canonical upsert idiom out of the bindable set:
-  `SET n = <rel>.n + $1` (and the plain `UPDATE … SET n = n + $1`) reports OID 0 where
-  18.6 types it from the operator. The parameter then decodes as text, and the statement
-  fails at execute with `42804 type error: operator + requires numeric operands`. The
-  explicit `$1::int8` spelling binds, and so does a bare `SET n = $1`, which the
-  assignment-target rule covers.
+  **An arithmetic operator types its parameter operand from the other operand**, and so
+  do its call spellings `mod($1, 5)`, `power($1, 2)` and `pow`. 18.6 resolves `unknown
+  op T` to `T op T` where that operator exists, else to the one candidate left
+  (`param_types.rs`'s `arithmetic_param_type`): beside a number `T` itself (`$1 + 1` is
+  `integer`, `n * $1` `numeric`); `^` beside an integer or a `double precision` `double
+  precision`; `timestamptz + $1` `interval`, `interval * $1` `double precision`. Where
+  this engine's declared column type for `T op unknown` differs from 18.6's — beside a
+  `real`, `numeric ^ $1`, a temporal difference (`timestamptz - $1`, `date - $1`) — the
+  parameter stays untyped (`EDGES.md` row 341). The other operand is read where it nests at most
+  six arithmetic operators, which keeps a long operator chain's inference linear. The
+  upsert increment `SET n = <rel>.n + $1` binds
+  as 18.6 binds it. Where 18.6 refuses the pair at `Parse` — two unknown operands
+  (`42725`), `date + $1` (`42725`), `float8 % $1` (`42883`) — the parameter stays
+  untyped and the statement fails at execute under another code (`EDGES.md` row 341).
 
   A filter on a **virtual-table** column (`WHERE table_name = $1` over
   `information_schema.*` / `pg_catalog.*`) types from the catalog view's column list
@@ -618,14 +624,10 @@ matches nothing.
   position the inference doesn't reach is reported as OID 0. The native server then
   decodes it as text, and the wasm binding decodes it by its JS runtime type: a JS number
   is an `int8` if it's a whole number an `int8` holds, and a `float8` otherwise. So a
-  whole number of magnitude 2^63 or more comes back as a float where 18.6 refuses it or
-  answers exactly. We tested this through the npm adapter. `SELECT i + $1` over an `int4`
-  column and `SELECT $1 + 1`, bound `2 ** 63`, answer `9.223372036854776e+18` under
-  declared OID `23` where 18.6 is `22003`, and bound `1e21` they answer `1e+21` where
-  18.6 is `22P02`. `SELECT n + $1` over a `numeric` column bound `1e21` answers `1e+21`
-  where 18.6 answers `1000000000000000000001`. `SELECT -$1` likewise answers, where 18.6
-  is `42725`. That's `EDGES.md` row 288, which also covers `nullif`'s second argument,
-  where a fractional JS number changes the type of the value handed back. A typed
+  value reaches an operator or a function under a type 18.6 does not give it: `SELECT
+  -$1` answers, where 18.6 is `42725`, and `abs($1)` answers under `text`. That's
+  `EDGES.md` row 288, which also covers `nullif`'s second argument, where a fractional
+  JS number changes the type of the value handed back. A typed
   parameter isn't decoded by its JS type: `$1::numeric` answers as 18.6 does and an `int8`
   target refuses (`22P02`; 18.6 `22003`), while a `float4` target bound
   `Number.MAX_VALUE` answers `Infinity` where 18.6 is `22003`. Postgres never reports OID
@@ -649,9 +651,8 @@ matches nothing.
   `timestamp without time zone` for a `timestamptz` column, where 18.6 says `with`.) We
   tested that for `CASE`, `COALESCE`, `greatest` and `ANY(ARRAY[$1])`, which between them
   cover `int4`, `bigint`, `numeric`, `float8`, `bool` and `timestamptz` columns, and 18.6
-  answers `42883` on each shape too. Across an arithmetic operator (`n = n + $1`,
-  `id > $1 + 0`) it's `42804`, and `abs($1)` is `0A000`. In those last two 18.6 resolves
-  the type instead, so pglet is **stricter** there, not looser.
+  answers `42883` on each shape too. `abs($1)` is `0A000`, where 18.6 resolves the type
+  instead, so pglet is **stricter** there, not looser.
 - **An unrecognized *client-declared* OID silently falls back to text inference**
   instead of failing loud. `Parse` priority puts a client-declared OID first
   ("authoritative, as in Postgres"), but `TypeOid::from_oid` maps **both** OID 0

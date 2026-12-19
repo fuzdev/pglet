@@ -80,7 +80,7 @@ seem to disagree, the record wins.
 | [`x IS [NOT] TRUE / FALSE / UNKNOWN`](#x-is-not-true--false--unknown) | ✅ | PostgreSQL's boolean test, never `NULL`; a non-boolean operand is `42804`. |
 | [TIME](#time) | ✅ | A full column type with `time(p)`; `timetz` is `42704`, a zone suffix on a time literal is `22007`, and `CURRENT_TIME` is `time`, not `timetz`. |
 | [bytea](#bytea) | ⚠️ | A full column type, hex and escape input read as PostgreSQL reads them, and `decode(text, 'hex' \| 'base64' \| 'escape')`; `bytea \|\| bytea` and `bytea LIKE bytea` are `0A000`, and an uncast string beside a `bytea` under `\|\|` is joined as text (`EDGES.md` row 293). |
-| [Real prepared statements / param type inference](#real-prepared-statements--param-type-inference) | ⚠️ | `$N` parameters typed from their context or from the client's declared types, reported in `ParameterDescription`; a `$N` used twice is not unified, and one beside arithmetic (`SET n = n + $1`) is left untyped, so a text-format bind of it is `42804`. |
+| [Real prepared statements / param type inference](#real-prepared-statements--param-type-inference) | ⚠️ | `$N` parameters typed from their context or from the client's declared types, reported in `ParameterDescription`; a `$N` used twice is not unified, and a few beside arithmetic (`$1 + $2`, `real_col * $1`) are left untyped and refused at execute. |
 | [`to_char` / `AT TIME ZONE`](#to_char--at-time-zone) | ⚠️ | The ISO-8601 `to_char` tokens over a timestamp, and `AT TIME ZONE 'UTC'`; another zone or an unknown token is refused. |
 | [`timestamptz` text wire output](#timestamptz-text-wire-output) | ✅ | Rendered with the `+00` offset, so a text-protocol driver reads the right instant. |
 | [`ErrorResponse` structured fields](#errorresponse-structured-fields) | ⚠️ | SQLSTATE, message, detail, hint, position and the table / column / constraint fields where PostgreSQL sends them; a field pglet can't fill truthfully is omitted, and some are not sent yet. |
@@ -586,7 +586,8 @@ list or a set operation whose defining expression is itself certain; a `JOIN …
 column merged from columns of the same type; a literal, a cast, a scalar subquery whose
 own column is certain, a `date` minus a `date`, and the numeric-category arithmetic and
 folds the coercion pass types over those. A `$N` or an untyped `NULL` branch of a fold
-takes the fold's type (as an operand of arithmetic it leaves the operator untyped)
+takes the fold's type (as an operand of arithmetic a `$N` takes its sibling's type, and an
+untyped `NULL` leaves the operator untyped)
 ([coercion.md](coercion.md) § A computed branch is typed where its type is certain). The
 pass decides this once and records it on the aggregate, and everything that reads the
 result type reads that record, so both protocols' descriptors and the accumulator agree on
@@ -3160,23 +3161,6 @@ and `{25}` after.
 
 **The residuals on this clause**, each checked against 18.6 over
 `oc_probe(id INT PRIMARY KEY, v TEXT, n BIGINT)`:
-
-*The arbiter key expression.* It counts its `$N` without typing it:
-`ON CONFLICT ((id + $1)) DO NOTHING` reports OID 0 here against 18.6's `{integer}`,
-because pglet infers no type across an arithmetic operator. The explicit
-`((id + $1::int))` spelling gets typed, and 18.6 gives `{integer}` for both.
-
-*The arithmetic assignment right-hand side.* This is the same missing rule in the position
-that matters most, because it's the standard upsert-increment idiom:
-`ON CONFLICT (id) DO UPDATE SET n = oc_probe.n + $1` and its `SET n = excluded.n + $1`
-spelling both report `{0}` here against 18.6's `{20}`, and the
-`UPDATE oc_probe SET n = n + $1` twin does the same. It's more than an unhelpful OID: the
-parameter then decodes as text and the statement fails at execute with
-`42804 type error: operator + requires numeric operands` (checked through a text-format
-`Bind`), where 18.6 adds and returns. So of the upsert spellings,
-`SET n = <rel>.n + $1::int8` binds and `SET n = <rel>.n + $1` doesn't. The bare
-`SET n = $1` / `SET v = $1` assignment binds, and so does a comparison against a typed
-sibling (`WHERE excluded.n = $1`).
 
 *The arbiter-and-`SET` collision.* A `$N` written in **both** takes the `SET` list's type,
 where 18.6 keeps the arbiter's: `ON CONFLICT ((id + $1)) DO UPDATE SET v = $1` is

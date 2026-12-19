@@ -2704,11 +2704,12 @@ fn a_subquery_operand_under_a_fold_is_typed_where_its_column_is_certain() {
 /// is typed where the rest of it is — the column it defines certain, an `avg` over it
 /// exact.
 ///
-/// An unknown **operand** of arithmetic is not read at its sibling's type. No cast is
-/// written over an operand, so the operator's value is what the bound value makes it —
-/// a `numeric` times a bound `double precision` is a `double precision` — and a branch
-/// called `numeric` there would be left uncast under that declaration. The operator is
-/// untyped, the column it defines not certain, and an `avg` over it not exact.
+/// An untyped `NULL` **operand** of arithmetic is not read at its sibling's type. No cast
+/// is written over an operand, so the operator's value is what the operand makes it, and
+/// a branch called `numeric` there would be left uncast under that declaration. The
+/// operator is untyped, the column it defines not certain, and an `avg` over it not
+/// exact. A `$N` operand is bound at the type the parameter inference gives it, so it is
+/// read at that type.
 #[test]
 fn an_unknown_branch_takes_its_folds_target_and_an_unknown_operand_no_type() {
     fn verdicts(expr: &Expr, found: &mut Vec<ArgCertainty>) {
@@ -2739,6 +2740,9 @@ fn an_unknown_branch_takes_its_folds_target_and_an_unknown_operand_no_type() {
             "{sql}"
         );
         assert!(columns.iter().all(|c| c.type_certain), "{sql}");
+        if unknown == "$1" {
+            continue;
+        }
         // the operand: no column it defines is certain, alone or under a fold
         let sql = format!(
             "SELECT i + {unknown}, {unknown} * f, b - {unknown}, n / {unknown}, d - {unknown}, \
@@ -2812,6 +2816,23 @@ fn an_unknown_branch_takes_its_folds_target_and_an_unknown_operand_no_type() {
             "{sql}"
         );
     }
+    // A `$N` operand is typed from its sibling, as the parameter inference types it, so
+    // the column is certain and an aggregate over it exact, as on 18.6 — but beside a
+    // `date`, whose difference the inference leaves untyped (`EDGES.md` row 341).
+    let sql = "SELECT i + $1, $1 * f, b - $1, n / $1, d - $1, COALESCE(n * $1, n), \
+               COALESCE(i, f + $1), greatest(i + $1, i), CASE WHEN k > 0 THEN f * $1 ELSE f END, \
+               ARRAY[i + $1, i] FROM t";
+    let mut want = [true; 10];
+    want[4] = false;
+    assert_eq!(certain_flags(&schema, sql), want, "{sql}");
+    let sql = "SELECT avg(COALESCE($1, i + 0)), avg(i + $1), sum($1 * b), \
+               sum(COALESCE(b * $1, b)) FROM t";
+    let types: Vec<TypeOid> = plan_select(&schema, sql)
+        .output_columns(&schema)
+        .iter()
+        .map(|c| c.type_oid)
+        .collect();
+    assert_eq!(types, [TypeOid::Numeric; 4], "{sql}");
     // the parameter itself is cast to the fold's target, which is what describes it
     let Plan::Project { exprs, .. } = plan_select(&schema, "SELECT COALESCE($1, f + 0) FROM t")
     else {
