@@ -1087,7 +1087,7 @@ struct UpdateCtx<'a> {
 /// other RHS evaluates normally, and an eval error **propagates** (correct-or-loud
 /// — a SET-RHS error was previously swallowed and the column's old value silently
 /// kept, diverging from Postgres which errors).
-fn assign_row<S: Storage, R: ColumnResolver>(
+fn assign_row<S: Storage, R: ColumnResolver + ?Sized>(
     ctx: &UpdateCtx<'_>,
     resolver: &R,
     frame: &RowFrame<'_>,
@@ -1219,7 +1219,15 @@ fn collect_updated_simple<S: Storage>(
     };
     let mut updated = Vec::with_capacity(matching.len());
     for (id, old_row) in matching {
-        let new_row = assign_row(ctx, &resolver, &frame, &old_row, schema, storage, env)?;
+        let new_row = assign_row(
+            ctx,
+            resolver.as_dyn(),
+            &frame,
+            &old_row,
+            schema,
+            storage,
+            env,
+        )?;
         // NOT NULL **per row, here** — the position `validate_column` held before the
         // check became row-scoped. 18.6 constrains each new tuple inside `ExecUpdate`
         // before moving to the next, so row i's null outranks row j's coercion failure:
@@ -1324,7 +1332,7 @@ fn collect_updated_from<S: Storage>(
                 Some(f) => predicate_holds(
                     &eval_expr_subquery_with(
                         f,
-                        &col_map,
+                        col_map.as_dyn(),
                         frame.names,
                         frame.types,
                         frame.enums,
@@ -1343,7 +1351,15 @@ fn collect_updated_from<S: Storage>(
             }
         }
         if let Some(combined) = chosen {
-            let mut combined = assign_row(ctx, &col_map, &frame, &combined, schema, storage, env)?;
+            let mut combined = assign_row(
+                ctx,
+                col_map.as_dyn(),
+                &frame,
+                &combined,
+                schema,
+                storage,
+                env,
+            )?;
             // Keep only the target portion as the new row; the source portion is the
             // `RETURNING` namespace's other half and is kept beside it, not in it —
             // everything downstream of the collect pass (the foreign-key queue, the

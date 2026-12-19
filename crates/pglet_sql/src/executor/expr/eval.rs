@@ -32,14 +32,27 @@ use crate::{CatalogError, Error, Result};
 /// The subquery-execution callbacks travel together in `sub` (a `Copy` bundle of
 /// three pointers), threaded by value through every recursive call. Each field is
 /// independently optional, so a caller may enable only a subset (e.g. scalar-only).
-pub fn eval_expr_full<R: ColumnResolver>(
+pub fn eval_expr_full<R: ColumnResolver + ?Sized>(
     expr: &Expr,
     resolver: &R,
     row: &[Value],
     sub: SubqueryExec<'_>,
     env: EvalEnv<'_>,
 ) -> Result<Value> {
-    eval_expr_typed(expr, resolver, row, &sub, &env, None)
+    eval_expr_dyn(expr, resolver.as_dyn(), row, &sub, &env)
+}
+
+/// The evaluator's one instance: every resolver type reaches the walk as a
+/// `&dyn ColumnResolver`, so the walk is compiled once rather than once per resolver type
+/// (`TRADEOFFS.md` § One expression evaluator, before the next feature).
+fn eval_expr_dyn(
+    expr: &Expr,
+    resolver: &dyn ColumnResolver,
+    row: &[Value],
+    sub: &SubqueryExec<'_>,
+    env: &EvalEnv<'_>,
+) -> Result<Value> {
+    eval_expr_typed(expr, resolver, row, sub, env, None)
 }
 
 /// What the eval walk knows about a node's **declared** type without re-walking it.
@@ -117,12 +130,12 @@ pub fn derive_node_type(
 /// is in hand: the column leaf has to take the resolver-plus-frame-chain pairing
 /// [`column_declared_type`] owns, and the subquery leaf has to take whatever catalog
 /// this evaluation was lent.
-struct EvalLeafScope<'a, R: ColumnResolver> {
+struct EvalLeafScope<'a, R: ColumnResolver + ?Sized> {
     resolver: &'a R,
     env: EvalEnv<'a>,
 }
 
-impl<R: ColumnResolver> crate::planner::LeafScope for EvalLeafScope<'_, R> {
+impl<R: ColumnResolver + ?Sized> crate::planner::LeafScope for EvalLeafScope<'_, R> {
     fn column_type(&self, table: Option<&str>, name: &str) -> Option<TypeOid> {
         column_declared_type(self.resolver, self.env, table, name)
     }
@@ -192,7 +205,7 @@ fn declared_type_oid(expr: &Expr, scope: &dyn crate::planner::LeafScope) -> Opti
 /// the value path refuses is a type belonging to some other column. That pairing is
 /// the whole reason these two functions exist rather than one, which is why they move
 /// in one commit.
-pub(super) fn column_declared_type<R: ColumnResolver>(
+pub(super) fn column_declared_type<R: ColumnResolver + ?Sized>(
     resolver: &R,
     env: EvalEnv<'_>,
     table: Option<&str>,
@@ -227,7 +240,7 @@ pub(super) fn column_declared_type<R: ColumnResolver>(
 ///
 /// `out` is `None` from every caller that does not read a type, and the arms honour it,
 /// so a query with no gate in it derives no types at all.
-fn eval_expr_typed<R: ColumnResolver>(
+fn eval_expr_typed<R: ColumnResolver + ?Sized>(
     expr: &Expr,
     resolver: &R,
     row: &[Value],
@@ -376,7 +389,7 @@ fn eval_expr_typed<R: ColumnResolver>(
     clippy::too_many_arguments,
     reason = "the node's operands, their evaluated values, and the resolver/env context, threaded individually as across the evaluator"
 )]
-fn eval_cast_typmod_node<R: ColumnResolver>(
+fn eval_cast_typmod_node<R: ColumnResolver + ?Sized>(
     expr: &Expr,
     inner: &Expr,
     val: Value,
@@ -399,7 +412,7 @@ fn eval_cast_typmod_node<R: ColumnResolver>(
 
 /// `val [NOT] IN (list)`, `val` being the evaluated left operand.
 #[inline(never)]
-fn eval_in_list_node<R: ColumnResolver>(
+fn eval_in_list_node<R: ColumnResolver + ?Sized>(
     val: &Value,
     list: &[Expr],
     negated: bool,
@@ -518,7 +531,7 @@ fn eval_in_subquery_node(val: &Value, set: &InSet, negated: bool) -> Result<Valu
     clippy::too_many_arguments,
     reason = "the node's operands, their evaluated values, and the resolver/env context, threaded individually as across the evaluator"
 )]
-fn eval_any_all_node<R: ColumnResolver>(
+fn eval_any_all_node<R: ColumnResolver + ?Sized>(
     [left, right]: [&Expr; 2],
     op: BinaryOp,
     all: bool,
@@ -571,7 +584,7 @@ fn eval_not_node(val: &Value) -> Result<Value> {
     clippy::too_many_arguments,
     reason = "the node's operands, their evaluated values, and the resolver/env context, threaded individually as across the evaluator"
 )]
-fn eval_cast_node<R: ColumnResolver>(
+fn eval_cast_node<R: ColumnResolver + ?Sized>(
     expr: &Expr,
     inner: &Expr,
     val: Value,
@@ -596,7 +609,7 @@ fn eval_cast_node<R: ColumnResolver>(
     clippy::too_many_arguments,
     reason = "the node's operands, their evaluated values, and the resolver/env context, threaded individually as across the evaluator"
 )]
-fn eval_binary_node<R: ColumnResolver>(
+fn eval_binary_node<R: ColumnResolver + ?Sized>(
     left: &Expr,
     op: BinaryOp,
     right: &Expr,
@@ -670,7 +683,7 @@ fn eval_binary_node<R: ColumnResolver>(
 /// chain-forming ones are there, so a chain costs that lean frame a level
 /// (`crate::depth`).
 #[inline(never)]
-fn eval_expr_rest<R: ColumnResolver>(
+fn eval_expr_rest<R: ColumnResolver + ?Sized>(
     expr: &Expr,
     resolver: &R,
     row: &[Value],
@@ -976,7 +989,7 @@ fn eval_expr_rest<R: ColumnResolver>(
 /// argument by its declared type — the one thing a timestamp's value does not carry.
 /// Out of line, so `eval_expr_rest`'s frame does not carry their locals.
 #[inline(never)]
-fn eval_typed_string_fn<R: ColumnResolver>(
+fn eval_typed_string_fn<R: ColumnResolver + ?Sized>(
     func: StringFunc,
     args: &[Expr],
     resolver: &R,
@@ -1045,7 +1058,7 @@ fn eval_typed_string_fn<R: ColumnResolver>(
 ///
 /// With `env.outer == None` (no correlation) this is byte-identical to a plain
 /// `resolver.resolve` — the outer chain is empty, so every lookup is `Unclaimed`.
-fn resolve_column<R: ColumnResolver>(
+fn resolve_column<R: ColumnResolver + ?Sized>(
     resolver: &R,
     env: EvalEnv<'_>,
     row: &[Value],

@@ -8,8 +8,8 @@ stands. Every number here is measured or labeled an estimate.
 
 | Artifact | Raw | Gzipped (wire) | Gated? |
 |---|---|---|---|
-| WASM (`pglet_wasm_bg.wasm`), the recorded baseline | **~1645 KB** | ~664 KB | yes — raw bytes, under the lower of baseline +2% and the 1680 KB cap (`benches/size_baseline.json` is the recorded figure) |
-| Native (`pglet_server`) | ~2739 KB | ~1310 KB | no (secondary target) |
+| WASM (`pglet_wasm_bg.wasm`), the recorded baseline | **~1655 KB** | ~676 KB | yes — raw bytes, under the lower of baseline +2% and the 1680 KB cap (`benches/size_baseline.json` is the recorded figure) |
+| Native (`pglet_server`) | ~2766 KB | ~1327 KB | no (secondary target) |
 
 The size **gate** is on **raw WASM bytes** (`npm run size:check`) — the size you
 build, deterministic across a fixed toolchain, so a regression is real code growth
@@ -40,6 +40,20 @@ the cold catalog lists, each of which instantiated a sort of its own (about −1
 recorded build is 1 684 023 B (1644.5 KB). The lesson the first carries: a `Debug` on a
 release path over a planner type costs about 22 KB.
 
+### One expression evaluator, before the next feature
+
+The run-once and probe work, with its reviews' fixes, took the wasm to 1 714 281 B
+(1674.1 KB), 6 KB under the cap. Two cuts went in before the next feature, from that
+build: `eval_expr_full` evaluates through one `&dyn ColumnResolver` (`as_dyn`), so the
+expression evaluator is instantiated once rather than once per resolver type
+(`JoinColumnMap`, `SimpleColumns`) (about −18.2 KB, 18 598 B, alone); and a hashed `IN` set's
+`text` and `bytea` values are a sorted list of positions into the set, not a second hash
+set of copies (about −0.6 KB alone). Together −19 178 B, to the recorded 1 695 103 B
+(1655.4 KB). From this baseline the 1680 KB cap binds, about 24.6 KB above it. The first
+costs a virtual call per column read where the evaluator was specialized per resolver.
+The gzipped wasm moved about −0.6 KB: the copies the cut removed compressed against each
+other, so the cut is the gate's raw bytes more than the download.
+
 ### The cap moved from 1650 KB to 1680 KB
 
 Moved for the spine test-database features, the SQL the Rust spine's and its consumers'
@@ -52,8 +66,8 @@ COLUMN` +3 738, `NOT VALID` +4 302, the no-`FROM` aggregate and `::regclass` ove
 sequence +1 687 — +26 766 B in all, to 1 703 999 B (1664.1 KB), past the old cap. 1680 KB
 keeps a round figure about 16 KB above that build; the baseline +2% guard binds first
 while the baseline sits below 1647 KB, as the recorded 1645.3 KB does (a ceiling of
-1678.2 KB, about 14 KB above that build). Not taken: putting the renames and `NOT
-VALID` behind a feature left out of the wasm build (about 15 KB back, at the cost of a
+1678.2 KB, about 14 KB above that build); the cap binds from a baseline of 1647 KB up.
+Not taken: putting the renames and `NOT VALID` behind a feature left out of the wasm build (about 15 KB back, at the cost of a
 build profile the test suites' wasm leg would not match).
 
 ### Dependency footprint

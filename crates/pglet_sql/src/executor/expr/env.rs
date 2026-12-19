@@ -56,12 +56,16 @@ struct InIndex {
 ///
 /// Two sets, not one per kind, each kind keyed into one of them with the kind kept
 /// beside it: a hash set is code in the wasm build, and eight of them measured 6.7 KB.
+/// The byte kinds are a sorted list of positions into the [`InSet`]'s own values, not a
+/// second hash set: a hash set of copies would copy every `text` and `bytea` value and
+/// cost its own code, and a binary search over the values copies nothing.
 #[derive(Debug)]
 enum InKeys {
     /// A fixed-width kind, its value as an `i128` ([`fixed_key`]).
     Fixed(InKind, HashSet<i128>),
-    /// `text` or `bytea`, by its bytes.
-    Bytes(InKind, HashSet<Box<[u8]>>),
+    /// `text` or `bytea`: the positions of the set's values, in their bytes' order, so a
+    /// probe binary-searches the values themselves and no byte is copied.
+    Bytes(InKind, Vec<usize>),
 }
 
 /// Which kind an [`InKeys`] set holds.
@@ -111,6 +115,11 @@ const fn bytes_key(value: &Value) -> Option<(InKind, &[u8])> {
     }
 }
 
+/// The bytes of a value [`bytes_key`] keys, empty for any other.
+fn bytes_of(value: &Value) -> &[u8] {
+    bytes_key(value).map_or(&[], |(_, bytes)| bytes)
+}
+
 impl InKeys {
     /// An empty set of `value`'s kind, `None` for a kind that is not hashed.
     fn of_kind(value: &Value, capacity: usize) -> Option<Self> {
@@ -118,11 +127,11 @@ impl InKeys {
             return Some(Self::Fixed(kind, HashSet::with_capacity(capacity)));
         }
         let (kind, _) = bytes_key(value)?;
-        Some(Self::Bytes(kind, HashSet::with_capacity(capacity)))
+        Some(Self::Bytes(kind, Vec::with_capacity(capacity)))
     }
 
-    /// Add `value`, `false` where it is not of this set's kind.
-    fn insert(&mut self, value: &Value) -> bool {
+    /// Add `value`, the set's value at `at`, `false` where it is not of this set's kind.
+    fn insert(&mut self, value: &Value, at: usize) -> bool {
         match self {
             Self::Fixed(kind, set) => match fixed_key(value) {
                 Some((k, key)) if k == *kind => {
@@ -132,8 +141,8 @@ impl InKeys {
                 _ => false,
             },
             Self::Bytes(kind, set) => match bytes_key(value) {
-                Some((k, bytes)) if k == *kind => {
-                    set.insert(bytes.into());
+                Some((k, _)) if k == *kind => {
+                    set.push(at);
                     true
                 }
                 _ => false,
@@ -142,7 +151,7 @@ impl InKeys {
     }
 
     /// Whether `value` is in the set, `None` where it is not of this set's kind.
-    fn contains(&self, value: &Value) -> Option<bool> {
+    fn contains(&self, value: &Value, values: &[Value]) -> Option<bool> {
         match self {
             Self::Fixed(kind, set) => {
                 let (k, key) = fixed_key(value)?;
@@ -150,7 +159,10 @@ impl InKeys {
             }
             Self::Bytes(kind, set) => {
                 let (k, bytes) = bytes_key(value)?;
-                (k == *kind).then(|| set.contains(bytes))
+                (k == *kind).then(|| {
+                    set.binary_search_by(|&i| bytes_of(&values[i]).cmp(bytes))
+                        .is_ok()
+                })
             }
         }
     }
@@ -203,7 +215,7 @@ impl InSet {
         };
         index
             .keys
-            .contains(val)
+            .contains(val, &self.values)
             .map_or(InProbe::Scan(&self.values), |found| InProbe::Hashed {
                 found,
                 has_null: index.has_null,
@@ -229,11 +241,19 @@ impl InSet {
                     has_null: false,
                 }),
             };
-            if !index.keys.insert(value) {
+            if !index.keys.insert(value, i) {
                 return None;
             }
         }
         let mut index = index?;
+        if let InKeys::Bytes(_, order) = &mut index.keys {
+            let values = &self.values;
+            let at: &[usize] = order;
+            let sorted = crate::executor::helpers::sorted_positions(at.len(), &mut |a, b| {
+                bytes_of(&values[at[a]]).cmp(bytes_of(&values[at[b]]))
+            });
+            *order = sorted.into_iter().map(|p| at[p]).collect();
+        }
         index.has_null = has_null;
         Some(index)
     }

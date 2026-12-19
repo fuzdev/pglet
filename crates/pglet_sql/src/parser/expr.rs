@@ -909,6 +909,7 @@ impl Parser<'_> {
                 correlation: CorrelationFact::UNPROVEN,
             });
         }
+        // TODO @many the write-level aggregate walk; see `parse_paren_or_subquery`.
         if self.ts.at_kw(Keyword::With) {
             return Err(Error::NotImplemented(
                 "IN (WITH …) not yet supported in the native parser".into(),
@@ -1788,6 +1789,12 @@ impl Parser<'_> {
                 correlation: CorrelationFact::UNPROVEN,
             });
         }
+        // TODO @many lifting a refusal of a `WITH` nested in a read must teach
+        // `planner::correlation::refuse_write_level_aggregates`'s walk to descend a
+        // `Plan::With`'s entries; it can skip them only while no write's clause can hold one
+        // (`EDGES.md` rows 303 and 343). An unread entry with no `$N`, which
+        // `hold_unread_ctes` leaves out of the plan, needs the refusal too: 18.7 refuses
+        // `DELETE FROM t WHERE EXISTS (WITH c AS (SELECT max(t.a) FROM g) SELECT 1)`.
         if self.ts.at_kw(Keyword::With) || self.ts.at_kw(Keyword::Values) {
             return Err(Error::NotImplemented(
                 "WITH / VALUES subquery not yet supported in the native parser".into(),

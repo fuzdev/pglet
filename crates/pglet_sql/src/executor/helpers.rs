@@ -471,8 +471,16 @@ pub fn project_returning<S: Storage>(
                 .iter()
                 .map(|expr| {
                     eval_expr_subquery_with(
-                        expr, &resolver, &col_names, &col_types, &col_enums, identity, row, schema,
-                        storage, env,
+                        expr,
+                        resolver.as_dyn(),
+                        &col_names,
+                        &col_types,
+                        &col_enums,
+                        identity,
+                        row,
+                        schema,
+                        storage,
+                        env,
                     )
                 })
                 .collect::<Result<Vec<_>>>()

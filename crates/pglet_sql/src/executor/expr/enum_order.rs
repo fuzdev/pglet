@@ -87,7 +87,7 @@ pub(super) fn operand_can_be_enum(value: &Value) -> bool {
 /// The *operand* form of [`expr_enum_with`]: a comparison's enum is its operands'
 /// unified one even though the comparison's own result is a boolean, so this cannot be
 /// the node walk itself. Both unify through [`unify_enum`].
-pub(super) fn operands_enum_order<'x, 'e, R: ColumnResolver>(
+pub(super) fn operands_enum_order<'x, 'e, R: ColumnResolver + ?Sized>(
     operands: impl IntoIterator<Item = &'e Expr>,
     resolver: &'x R,
     env: EvalEnv<'x>,
@@ -445,7 +445,7 @@ pub fn expr_enum_order_with<'x>(
 /// **outer** chain's, by the same walk [`column_declared_type`](super::eval::column_declared_type) takes for the declared
 /// type. The two read one [`EvalEnv::resolve_outer_slot`] verdict, so a correlated
 /// `o.m > 'sad'` cannot resolve its order against a different frame than its value.
-pub(super) fn column_enum_order<'x, R: ColumnResolver>(
+pub(super) fn column_enum_order<'x, R: ColumnResolver + ?Sized>(
     resolver: &'x R,
     env: EvalEnv<'x>,
     table: Option<&str>,

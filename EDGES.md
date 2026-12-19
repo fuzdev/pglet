@@ -5888,9 +5888,12 @@ inside a table.
   naming only the write's columns makes that level the write's, where 18.7 refuses it
   `42803`: closed at any depth below the write's `WHERE`, `SET` or `RETURNING`, as on 18.7
   (`update/*_subquery_aggregate_of_the_*_loud`, `update/set_nested_*`,
-  `delete/where_nested_*`), an aggregate any level between it and the write may own kept
-  where it is written; a sub-plan inside a `WITH` is not descended. Measured, `t` holding
-  four rows and `u` three:
+  `delete/where_nested_*`, `*/with_recursive_*_aggregate_of_the_target_loud`), an
+  aggregate any level between it and the write may own kept where it is written. The walk
+  does not descend a sub-plan inside a `WITH`, and no write's clause can hold one while
+  row 343 stands: a statement-level `WITH` wraps the write after the refusal has run on
+  it, and the parser refuses a `WITH` nested in a read. Measured, `t` holding four rows and `u`
+  three:
   - `SELECT (SELECT max(t.tx) FROM u LIMIT 1) FROM t` is one row, `cccc`, on 18.6, and
     four rows here (`a`, `bb`, NULL, `cccc`).
   - `SELECT (SELECT max(t.i) + count(*) FROM u) FROM t` is one row, `8`, on 18.6, and four

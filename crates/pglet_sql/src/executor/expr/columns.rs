@@ -15,6 +15,10 @@ use crate::{CatalogError, Error, Result};
 /// This allows the same expression evaluation logic to work with both
 /// simple single-table queries and complex JOINs with table-qualified columns.
 pub trait ColumnResolver {
+    /// This resolver as a trait object, the form the evaluator's one instance takes, so a
+    /// generic caller doesn't instantiate the walk again.
+    fn as_dyn(&self) -> &dyn ColumnResolver;
+
     /// Resolve a column reference to an index into the row.
     fn resolve(&self, table: Option<&str>, name: &str) -> Result<usize>;
 
@@ -368,6 +372,9 @@ impl SimpleColumns<'_> {
 }
 
 impl ColumnResolver for SimpleColumns<'_> {
+    fn as_dyn(&self) -> &dyn ColumnResolver {
+        self
+    }
     fn resolve(&self, table: Option<&str>, name: &str) -> Result<usize> {
         if let ScopeIdentity::Relations(refs) = self.identity {
             return Self::resolve_by_ref(refs, table, name);
@@ -634,6 +641,9 @@ impl Default for JoinColumnMap {
 }
 
 impl ColumnResolver for JoinColumnMap {
+    fn as_dyn(&self) -> &dyn ColumnResolver {
+        self
+    }
     fn resolve(&self, table: Option<&str>, name: &str) -> Result<usize> {
         if let Some((idx, _)) = self.find(table, name) {
             return Ok(idx);

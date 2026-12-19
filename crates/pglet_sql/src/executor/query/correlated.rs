@@ -72,9 +72,10 @@ pub fn eval_expr_subquery<S: Storage>(
 ) -> Result<Value> {
     eval_expr_subquery_with(
         expr,
-        &SimpleColumns::over_scope(col_names, identity)
+        SimpleColumns::over_scope(col_names, identity)
             .with_types(col_types)
-            .with_enum_orders(col_enums),
+            .with_enum_orders(col_enums)
+            .as_dyn(),
         col_names,
         col_types,
         col_enums,
@@ -102,7 +103,7 @@ pub fn eval_expr_subquery<S: Storage>(
     clippy::too_many_arguments,
     reason = "the execution-context triple and the scope are threaded individually, as across the executor"
 )]
-pub fn eval_expr_subquery_with<S: Storage, R: ColumnResolver>(
+pub fn eval_expr_subquery_with<S: Storage, R: ColumnResolver + ?Sized>(
     expr: &Expr,
     resolver: &R,
     col_names: &[&str],

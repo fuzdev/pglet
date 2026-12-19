@@ -33,8 +33,8 @@ released version under a fresh `## Unreleased` declaring a patch.
   a statement a suite repeats outlives the one-off ones run between its runs
 - perf: an uncorrelated subquery runs once per statement, on first use, as 18.7's
   initPlan does (it ran once per row), and an `IN` set of integers, `boolean`, `text`,
-  `bytea`, `uuid`, `date`, `time` or timestamps is hashed: an `IN (SELECT …)` in a write's
-  `WHERE` costs one run and a lookup per row, and a volatile call inside one
+  `bytea`, `uuid`, `date`, `time` or timestamps is indexed: an `IN (SELECT …)` in a
+  write's `WHERE` costs one run and a lookup per row, and a volatile call inside one
   (`(SELECT random())`) is drawn once
 - perf: a subquery's equality on an enclosing query's column probes the subquery's index
   (`EXISTS (SELECT 1 FROM g WHERE g.parent_id = p.id)`), where it scanned the table once
