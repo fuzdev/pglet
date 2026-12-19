@@ -5271,6 +5271,23 @@ pub fn execute_alter_table_rename_column(
     Ok(QueryResult::ddl("ALTER TABLE"))
 }
 
+/// Refuse `name` for a constraint of `table` when its constraint namespace holds it
+/// already ([`Schema::constraint_name_taken`]): the `42710` a rename to a taken name is.
+///
+/// # Errors
+///
+/// `CatalogError::ConstraintAlreadyExists` (`42710`).
+fn refuse_taken_constraint_name(schema: &Schema, table: &str, name: &str) -> Result<()> {
+    if schema.constraint_name_taken(table, name) {
+        return Err(crate::CatalogError::ConstraintAlreadyExists {
+            constraint: name.to_string(),
+            table: table.to_string(),
+        }
+        .into());
+    }
+    Ok(())
+}
+
 /// Give the index `index_name` the name `new_name`, and its `PRIMARY KEY` / `UNIQUE`
 /// constraint with it — 18.6's `RenameRelationInternal` over an index.
 ///
@@ -5300,14 +5317,8 @@ fn rename_index(schema: &mut Schema, index_name: &str, new_name: &str) -> Result
         }
         .into());
     };
-    if index.constraint_kind().is_some()
-        && schema.constraint_name_taken(&index.table_name, new_name)
-    {
-        return Err(crate::CatalogError::ConstraintAlreadyExists {
-            constraint: new_name.to_string(),
-            table: index.table_name.clone(),
-        }
-        .into());
+    if index.constraint_kind().is_some() {
+        refuse_taken_constraint_name(schema, &index.table_name, new_name)?;
     }
     if let Some(mut index) = schema.indexes.remove(index_name) {
         new_name.clone_into(&mut index.name);
@@ -5376,13 +5387,7 @@ pub fn execute_alter_table_rename_constraint(
         }
         Some(RenamedConstraint::Index(index_name)) => rename_index(schema, &index_name, new_name)?,
         Some(kind @ (RenamedConstraint::Check | RenamedConstraint::ForeignKey)) => {
-            if schema.constraint_name_taken(table_name, new_name) {
-                return Err(crate::CatalogError::ConstraintAlreadyExists {
-                    constraint: new_name.to_string(),
-                    table: table_name.to_string(),
-                }
-                .into());
-            }
+            refuse_taken_constraint_name(schema, table_name, new_name)?;
             if let Some(table) = schema.get_table_mut(table_name) {
                 let name = if matches!(kind, RenamedConstraint::Check) {
                     table

@@ -743,14 +743,10 @@ impl<'a> EvalEnv<'a> {
     where
         'a: 'b,
     {
+        let this: EvalEnv<'b> = *self;
         EvalEnv {
-            params: self.params,
-            outer: self.outer,
-            ctes: self.ctes,
             schema: Some(schema),
-            toast: self.toast,
-            subplans: self.subplans,
-            seal: self.seal,
+            ..this
         }
     }
 
@@ -761,14 +757,10 @@ impl<'a> EvalEnv<'a> {
     where
         'a: 'b,
     {
+        let this: EvalEnv<'b> = *self;
         EvalEnv {
-            params: self.params,
-            outer: self.outer,
-            ctes: self.ctes,
-            schema: self.schema,
             toast: Some(ToastLens(status)),
-            subplans: self.subplans,
-            seal: self.seal,
+            ..this
         }
     }
 
@@ -800,14 +792,10 @@ impl<'a> EvalEnv<'a> {
     where
         'a: 'b,
     {
+        let this: EvalEnv<'b> = *self;
         EvalEnv {
-            params: self.params,
             outer: Some(frame),
-            ctes: self.ctes,
-            schema: self.schema,
-            toast: self.toast,
-            subplans: self.subplans,
-            seal: self.seal,
+            ..this
         }
     }
 
@@ -820,15 +808,8 @@ impl<'a> EvalEnv<'a> {
     where
         'a: 'b,
     {
-        EvalEnv {
-            params: self.params,
-            outer: self.outer,
-            ctes,
-            schema: self.schema,
-            toast: self.toast,
-            subplans: self.subplans,
-            seal: self.seal,
-        }
+        let this: EvalEnv<'b> = *self;
+        EvalEnv { ctes, ..this }
     }
 
     /// Derive an environment that keeps the run-once sub-plans' answers in `memo` — the
@@ -838,14 +819,10 @@ impl<'a> EvalEnv<'a> {
     where
         'a: 'b,
     {
+        let this: EvalEnv<'b> = *self;
         EvalEnv {
-            params: self.params,
-            outer: self.outer,
-            ctes: self.ctes,
-            schema: self.schema,
-            toast: self.toast,
             subplans: Some(memo),
-            seal: self.seal,
+            ..this
         }
     }
 
@@ -867,13 +844,8 @@ impl<'a> EvalEnv<'a> {
     #[must_use]
     pub const fn sealed(&self) -> Self {
         EvalEnv {
-            params: self.params,
-            outer: self.outer,
-            ctes: self.ctes,
-            schema: self.schema,
-            toast: self.toast,
-            subplans: self.subplans,
             seal: self.outer,
+            ..*self
         }
     }
 
@@ -884,13 +856,8 @@ impl<'a> EvalEnv<'a> {
     #[must_use]
     pub(super) const fn unsealed(&self) -> Self {
         EvalEnv {
-            params: self.params,
-            outer: self.outer,
-            ctes: self.ctes,
-            schema: self.schema,
-            toast: self.toast,
-            subplans: self.subplans,
             seal: None,
+            ..*self
         }
     }
 

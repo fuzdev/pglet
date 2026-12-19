@@ -198,16 +198,31 @@ fn refuse_outer_level_aggregates(
     schema: &Schema,
     context: &'static str,
 ) -> Result<()> {
+    refuse_enclosing_level_aggregates(subquery, schema, context, None)
+}
+
+/// [`refuse_outer_level_aggregates`] over `subquery`, and, for a write's clause
+/// (`between` given), over every level nested in it too: an aggregate whose columns no
+/// level from the clause's subquery down to its own may own names only the write's, and
+/// 18.7 evaluates it at the write's level, where it is not allowed. `between` holds the
+/// scopes of the levels between the write and `subquery`, outermost first.
+fn refuse_enclosing_level_aggregates(
+    subquery: &Plan,
+    schema: &Schema,
+    context: &'static str,
+    between: Option<&mut Vec<ColumnScope>>,
+) -> Result<()> {
     crate::depth::check_stack()?;
     match subquery {
         Plan::SetOp { left, right, .. } => {
-            refuse_outer_level_aggregates(left, schema, context)?;
-            return refuse_outer_level_aggregates(right, schema, context);
+            let mut between = between;
+            refuse_enclosing_level_aggregates(left, schema, context, between.as_deref_mut())?;
+            return refuse_enclosing_level_aggregates(right, schema, context, between);
         }
         Plan::Sort { input, .. } | Plan::Limit { input, .. }
             if matches!(set_op_beneath(input), Some(Plan::SetOp { .. })) =>
         {
-            return refuse_outer_level_aggregates(input, schema, context);
+            return refuse_enclosing_level_aggregates(input, schema, context, between);
         }
         _ => {}
     }
@@ -217,11 +232,96 @@ fn refuse_outer_level_aggregates(
     for aggregate in aggregates {
         let mut columns = Vec::new();
         column_references(aggregate, &mut columns);
-        if !columns.is_empty() && !columns.iter().any(|(q, n)| own.may_own(*q, n)) {
+        let owned = |(q, n): &(Option<&str>, &str)| {
+            own.may_own(*q, n)
+                || between
+                    .as_deref()
+                    .is_some_and(|levels| levels.iter().any(|level| level.may_own(*q, n)))
+        };
+        if !columns.is_empty() && !columns.iter().any(owned) {
             return Err(crate::Error::AggregateNotAllowed { context });
         }
     }
+    if let Some(between) = between {
+        let mut nested = Vec::new();
+        level_subplans(subquery, &mut nested);
+        between.push(own);
+        let judged = nested.into_iter().try_for_each(|plan| {
+            refuse_enclosing_level_aggregates(plan, schema, context, Some(&mut *between))
+        });
+        between.pop();
+        judged?;
+    }
     Ok(())
+}
+
+/// The query levels nested in `plan`'s own level: the sub-plans its expressions hold,
+/// and its `FROM` items' derived tables, not looking inside any of them.
+fn level_subplans<'p>(plan: &'p Plan, out: &mut Vec<&'p Plan>) {
+    let exprs = |list: &'p [Expr], out: &mut Vec<&'p Plan>| {
+        for e in list {
+            clause_subplans(e, out);
+        }
+    };
+    match plan {
+        Plan::LockRows { input, .. }
+        | Plan::Distinct { input }
+        | Plan::Limit { input, .. }
+        | Plan::JunkFilter { input, .. } => level_subplans(input, out),
+        Plan::Filter { input, predicate } => {
+            clause_subplans(predicate, out);
+            level_subplans(input, out);
+        }
+        Plan::Project {
+            input, exprs: list, ..
+        } => {
+            exprs(list, out);
+            level_subplans(input, out);
+        }
+        Plan::Sort {
+            input, order_by, ..
+        } => {
+            for key in order_by {
+                clause_subplans(&key.expr, out);
+            }
+            level_subplans(input, out);
+        }
+        Plan::DistinctOn { on_exprs, input } => {
+            exprs(on_exprs, out);
+            level_subplans(input, out);
+        }
+        Plan::Aggregate {
+            input,
+            group_by,
+            exprs: list,
+            having,
+            ..
+        } => {
+            exprs(group_by, out);
+            exprs(list, out);
+            if let Some(having) = having {
+                clause_subplans(having, out);
+            }
+            level_subplans(input, out);
+        }
+        Plan::Window {
+            input,
+            window_exprs,
+            ..
+        } => {
+            exprs(window_exprs, out);
+            level_subplans(input, out);
+        }
+        Plan::Join {
+            left, right, on, ..
+        } => {
+            clause_subplans(on, out);
+            level_subplans(left, out);
+            level_subplans(right, out);
+        }
+        Plan::SubqueryScan { subquery, .. } => out.push(subquery),
+        _ => {}
+    }
 }
 
 /// Refuse an aggregate in a subquery of a write's clause whose arguments name columns,
@@ -233,8 +333,10 @@ fn refuse_outer_level_aggregates(
 /// row 303) and evaluated it inside the subquery, once per target row — so `UPDATE t SET b
 /// = 1 WHERE a = (SELECT max(t.a) FROM g)` updated every row. The clauses are judged in
 /// the order 18.6 transforms them (`transformUpdateStmt`: `WHERE`, `RETURNING`, then the
-/// `SET` list). Only the clause's own subqueries are judged: an aggregate two levels down
-/// naming only the write's columns is still row 303's.
+/// `SET` list). Every level nested in a clause's subqueries is judged too, against the
+/// levels between it and the write: `DELETE FROM t WHERE EXISTS (SELECT 1 FROM g WHERE
+/// (SELECT max(t.a) FROM h) > 0)` deleted every row. A sub-plan inside a `WITH` is not
+/// descended.
 pub fn refuse_write_level_aggregates(plan: &Plan, schema: &Schema) -> Result<()> {
     let clauses: [(&'static str, Vec<&Expr>); 3] = match plan {
         Plan::Update {
@@ -267,7 +369,7 @@ pub fn refuse_write_level_aggregates(plan: &Plan, schema: &Schema) -> Result<()>
             clause_subplans(e, &mut subplans);
         }
         for subplan in subplans {
-            refuse_outer_level_aggregates(subplan, schema, context)?;
+            refuse_enclosing_level_aggregates(subplan, schema, context, Some(&mut Vec::new()))?;
         }
     }
     Ok(())
@@ -1850,8 +1952,11 @@ fn push_target_relation(
 // The coverage check compares addresses ([`Proof::judged`]), which holds while no
 // judged `Column` is freed before the check: a rewrite that replaced a judged node and
 // then built a new `Column` could hand it a judged node's address, and the new one would
-// pass unjudged. The walk builds none after judging today; the executor's seal
-// (`EvalEnv::sealed`) would turn such a slip into `XX000`, never an answer.
+// pass unjudged. One rewrite does both: `lift_correlated_probe` clones a filter's
+// other conjuncts into an index probe's residual and drops the filter it judged, so a
+// clone may take a freed judged node's address. A sub-plan holding such a clone may be
+// called uncorrelated when it is not; the executor's seal (`EvalEnv::sealed`) turns
+// that into `XX000`, never an answer. No such verdict has been measured.
 
 thread_local! {
     /// The sub-plans whose proof is open on this thread, innermost last, and the

@@ -230,7 +230,8 @@ change anything, or replace the catalog, without moving the generation forward, 
 empties the cache, as `Database::set_stack_budget` does. A `Database::fork` shares its
 base's cache, so a statement every fork of one base runs is parsed once. The generation
 can't tell two forks' catalogs apart (each moves its own from the same number), so the
-shared cache answers only at the generation it was shared at, which never changes. A
+shared cache answers only at the generation it was shared at, which never changes, and the
+share drops any statement the base held from an earlier generation. A
 database's generation never returns to a value it moved past, so one still there holds
 that catalog, and one that has moved reads a cache of its own.
 One input needs no field: whether the parser is inside a write statement
@@ -241,7 +242,8 @@ a setting it wasn't planned under, and no error says so.
 
 **Bounds.** At most 128 texts (`CAP`), none longer than 16 KiB (`MAX_TEXT_BYTES`), and at
 most 64 KiB of text held (`HELD_TEXT_BUDGET`). A statement that would go over either total
-empties the cache first. Some things aren't held: a plan that changes what a parse reads
+drops the least recently used statements first (a hit counts as a use), so the statements a
+suite repeats outlive the one-off ones run between them. Some things aren't held: a plan that changes what a parse reads
 (`Plan::mutates_schema`), a text whose parse, statement count or inference fails, and
 natively, on a thread whose depth limit is above `pglet_sql::depth::FALLBACK_MAX_DEPTH`
 (the limit sized for the smallest stack a thread gets by default), a plan deeper than that

@@ -49,8 +49,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use pglet_sql::catalog::Schema;
 use pglet_sql::planner::{ParamTargets, Plan};
 
-/// How many statements one cache holds; the next one empties it. A chosen bound, not a
-/// measured one.
+/// How many statements one cache holds; the next one drops the least recently used. A chosen bound, not
+/// a measured one.
 const CAP: usize = 128;
 
 /// The longest text held. A plan is several times its text, so a long text — a seeding
@@ -61,8 +61,8 @@ const CAP: usize = 128;
 /// of its cost.
 const MAX_TEXT_BYTES: usize = 16 * 1024;
 
-/// The most text the held statements may total; the statement that would pass it empties
-/// the cache first. It bounds the text held, not the plans: a plan's size follows the
+/// The most text the held statements may total; the statement that would pass it drops the
+/// least recently used until it fits. It bounds the text held, not the plans: a plan's size follows the
 /// catalog as well as its text — a `*` over a join of wide tables, or a `RETURNING *`,
 /// expands to every column — so a short text can hold a large plan, and what a cache
 /// retains is bounded only by [`CAP`] such plans.
@@ -111,7 +111,8 @@ pub struct PlanCache {
 /// What a [`PlanCache`] holds.
 ///
 /// A list scanned by text rather than a map: it holds at most [`CAP`] texts, a comparison
-/// checks the length first, and a map's code costs the wasm build more.
+/// checks the length first, and a map's code costs the wasm build more. It is kept in use
+/// order, least recently used first.
 #[derive(Debug, Default)]
 struct Held {
     stamp: Stamp,
@@ -130,6 +131,23 @@ impl Held {
     fn clear(&mut self) {
         self.entries.clear();
         self.text_total = 0;
+    }
+
+    /// Drop the least recently used statements (the front) until one more of `len` bytes
+    /// fits under [`CAP`] and [`HELD_TEXT_BUDGET`], so the statements a suite repeats
+    /// outlive the one-off ones run between them rather than going with the whole cache.
+    fn make_room(&mut self, len: usize) {
+        let mut dropped = 0;
+        let mut total = self.text_total;
+        while self.entries.len() - dropped >= CAP || total + len > HELD_TEXT_BUDGET {
+            let Some((text, _)) = self.entries.get(dropped) else {
+                break;
+            };
+            total -= text.len();
+            dropped += 1;
+        }
+        self.entries.drain(..dropped);
+        self.text_total = total;
     }
 }
 
@@ -166,8 +184,19 @@ impl PlanCache {
     /// at its new generation would let the two read each other's statements; a fork of it
     /// stands at its generation, not the shared one, and reads a cache of its own from its
     /// first lookup ([`Self::leave_if_diverged`]).
+    ///
+    /// Statements held from before the catalog reached that generation are dropped first:
+    /// no lookup at it would read them, and held they would read as another stamp's, which
+    /// sends every database sharing the cache to one of its own.
     pub fn share(&self, schema: &Schema) -> Self {
-        self.held().shared_at.get_or_insert(schema.generation);
+        let mut held = self.held();
+        if held.shared_at.is_none() {
+            if held.stamp.generation != schema.generation {
+                held.clear();
+            }
+            held.shared_at = Some(schema.generation);
+        }
+        drop(held);
         Self {
             held: Arc::clone(&self.held),
         }
@@ -182,11 +211,17 @@ impl PlanCache {
             held.clear();
             held.stamp = stamp;
         }
+        // A hit moves to the newest end, so the oldest held is the least recently used.
         let found = held
             .entries
             .iter()
-            .find(|(text, _)| **text == *sql)
-            .map(|(_, prepared)| Arc::clone(prepared));
+            .position(|(text, _)| **text == *sql)
+            .and_then(|at| {
+                held.entries[at..].rotate_left(1);
+                held.entries
+                    .last()
+                    .map(|(_, prepared)| Arc::clone(prepared))
+            });
         #[cfg(test)]
         if found.is_some() {
             held.hits += 1;
@@ -199,9 +234,9 @@ impl PlanCache {
     /// next lookup would empty the cache anyway, its text is longer than
     /// [`MAX_TEXT_BYTES`], it is deeper than any thread may have to drop it
     /// ([`droppable_anywhere`]), or the cache has gone to another stamp since the
-    /// [`Self::get`] that missed it (a database sharing it, on another thread). A cache
-    /// holding [`CAP`] statements, or one this text would take past [`HELD_TEXT_BUDGET`],
-    /// is emptied first.
+    /// [`Self::get`] that missed it (a database sharing it, on another thread). The least
+    /// recently used statements are dropped first while the cache holds [`CAP`], or while
+    /// this text would take it past [`HELD_TEXT_BUDGET`].
     pub fn insert(&mut self, sql: &str, schema: &Schema, prepared: Prepared) -> Arc<Prepared> {
         let prepared = Arc::new(prepared);
         if sql.len() <= MAX_TEXT_BYTES
@@ -211,9 +246,7 @@ impl PlanCache {
             let stamp = Stamp::of(schema);
             let mut held = self.leave_if_diverged(stamp).held();
             if held.stamp == stamp {
-                if held.entries.len() >= CAP || held.text_total + sql.len() > HELD_TEXT_BUDGET {
-                    held.clear();
-                }
+                held.make_room(sql.len());
                 held.text_total += sql.len();
                 held.entries.push((sql.into(), Arc::clone(&prepared)));
             }
@@ -918,11 +951,11 @@ mod tests {
         assert_eq!((left_hits, right_hits), (2, 2));
     }
 
-    /// A full cache is emptied and goes on holding: a statement run after more distinct
-    /// texts than the bound is still held, and the cache never holds more than it.
+    /// A full cache drops its oldest and goes on holding: a statement run after more
+    /// distinct texts than the bound is still held, and the cache never holds more than it.
     ///
     /// Red with a full cache refusing new entries (the last text never hits) or never
-    /// emptied (the count).
+    /// dropping any (the count).
     #[test]
     fn a_full_cache_goes_on_holding() {
         let mut db = Database::with_btree();
@@ -1040,6 +1073,48 @@ mod tests {
         ok(&mut db, "SELECT 1 AS v");
         ok(&mut db, "SELECT 1 AS v");
         assert_eq!(hits(&db), before + 1, "still holding");
+    }
+
+    /// A statement run again and again keeps its plan while distinct texts that pass the
+    /// budget run between its runs: the least recently used go, not the whole cache.
+    ///
+    /// Red with a cache emptied when full (the repeated statement misses after each turn).
+    #[test]
+    fn a_repeated_statement_outlives_the_ones_run_between() {
+        let mut db = Database::with_btree();
+        let repeated = "SELECT 1 AS v";
+        ok(&mut db, repeated);
+        let pad = "x".repeat(super::MAX_TEXT_BYTES / 2);
+        for n in 0..(super::HELD_TEXT_BUDGET / pad.len()) * 3 {
+            ok(&mut db, &format!("SELECT {n} AS v -- {pad}"));
+            let before = hits(&db);
+            ok(&mut db, repeated);
+            assert_eq!(
+                hits(&db),
+                before + 1,
+                "turn {n}: the repeated statement is held"
+            );
+            assert!(db.plan_cache.text_held() <= super::HELD_TEXT_BUDGET);
+        }
+    }
+
+    /// A base whose held statements predate its catalog's generation shares a cache its
+    /// forks read: the stale statements are dropped at the share, not read as another
+    /// stamp's, which would send every database sharing it to a cache of its own.
+    ///
+    /// Red with `share` keeping them (the fork's second run misses).
+    #[test]
+    fn a_base_holding_stale_statements_still_shares() {
+        let mut base = Database::with_btree();
+        ok(&mut base, "SELECT 1 AS v");
+        base.execute("CREATE TABLE t (a INT)").unwrap();
+        let mut fork = base.fork().unwrap();
+        assert_eq!(fork.plan_cache.len(), 0, "the stale statement is dropped");
+        let select = "SELECT a FROM t";
+        ok(&mut fork, select);
+        let mut sibling = base.fork().unwrap();
+        ok(&mut sibling, select);
+        assert_eq!(hits(&sibling), 1, "a sibling reads the fork's statement");
     }
 
     /// `SELECT ((…1…)) AS v`, `n` levels: a plan of one literal whose parse recurses `n`

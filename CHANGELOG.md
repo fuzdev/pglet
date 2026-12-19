@@ -13,7 +13,7 @@ released version under a fresh `## Unreleased` declaring a patch.
 
 - feat: `ALTER INDEX … RENAME TO` (was `42601`), and `ALTER TABLE … RENAME TO` over an index
   (was `42809`): a `PRIMARY KEY`'s or `UNIQUE`'s constraint takes the index's new name;
-  every other `ALTER INDEX` operation is `0A000`
+  every other `ALTER INDEX` operation is `0A000`, and `42809` over a table or a sequence
 - feat: `ALTER TABLE … RENAME CONSTRAINT` (was `0A000`) for a `CHECK`, `FOREIGN KEY`,
   `PRIMARY KEY` or `UNIQUE`, the last two renaming their index; a `NOT NULL` stays `0A000`
 - fix: a `DELETE`'s target takes an alias, `AS` or bare (`DELETE FROM t AS d WHERE d.k = 1
@@ -25,12 +25,17 @@ released version under a fresh `## Unreleased` declaring a patch.
   every row, and the `DELETE` deleted every row)
 - perf: the plan cache holds a statement text up to 16 KiB (was 4 KiB), so a long query a
   suite repeats is parsed once per database
-- perf: a fork shares its base's plan cache, so a statement every fork of a migrated base
-  runs (a test suite's per-test check) is parsed once rather than once per fork
+- perf: a fork on the same thread shares its base's plan cache (the in-process embed and
+  wasm), so a statement every fork of a migrated base runs (a test suite's per-test check)
+  is parsed once rather than once per fork; a server's forks, each on a thread of its own,
+  keep a cache each
+- perf: a full plan cache drops its least recently used statements instead of emptying, so
+  a statement a suite repeats outlives the one-off ones run between its runs
 - perf: an uncorrelated subquery runs once per statement, on first use, as 18.7's
   initPlan does (it ran once per row), and an `IN` set of integers, `boolean`, `text`,
-  `bytea`, `uuid`, `date`, `time` or timestamps is hashed: an `IN (SELECT …)` in a write's `WHERE` costs one run and a lookup per row, and
-  a volatile call inside one (`(SELECT random())`) is drawn once
+  `bytea`, `uuid`, `date`, `time` or timestamps is hashed: an `IN (SELECT …)` in a write's
+  `WHERE` costs one run and a lookup per row, and a volatile call inside one
+  (`(SELECT random())`) is drawn once
 - perf: a subquery's equality on an enclosing query's column probes the subquery's index
   (`EXISTS (SELECT 1 FROM g WHERE g.parent_id = p.id)`), where it scanned the table once
   per enclosing row
@@ -43,11 +48,27 @@ released version under a fresh `## Unreleased` declaring a patch.
   an enclosing query's (`DELETE … WHERE EXISTS (SELECT 1 FROM g WHERE g.pid = p.id AND
   g.x = p.x)`), where it scanned the table once per target row, when the two columns'
   types have an operator
+- fix: an aggregate naming only a write's columns is `42803` however deep in the write's
+  subqueries it sits (`DELETE FROM t WHERE EXISTS (SELECT 1 FROM g WHERE (SELECT max(t.a)
+  FROM h) > 0)` deleted every row)
 - fix: a whole-row aggregate of a write's target in its subquery (`count(t.*)`) is `42803`,
   as a column of it is (`DELETE FROM t WHERE (SELECT count(t.*) FROM g) = 2` deleted
   every row)
 - fix: a scalar subquery answering more than one row is `21000 more than one row returned
   by a subquery used as an expression`, as on 18.7 (was `0A000`)
+- fix: a declared constraint name a `NOT NULL` already holds is `42710` at `ADD CONSTRAINT`,
+  `RENAME CONSTRAINT`, an index rename, `ADD COLUMN` and `CREATE TABLE` (was accepted)
+- fix: a `$N` held only by a `WITH` query nothing reads is counted and typed from its cast,
+  as 18.7 analyses every `WITH` query (the native server refused any binding with `08P01`,
+  and wasm refused an object or array value)
+- fix: a `$N` beside an arithmetic operator takes 18.7's resolved type (`$1 + 1` is `int4`,
+  `price * $1` is `numeric`), so `COALESCE(price * $1, 0)` no longer answers at the wrong
+  scale; through wasm a fractional number bound to `$1 + 1` is now refused at `int4`, as
+  on 18.7, where it was answered as a float
+- fix: an arithmetic operator over an unknown operand is typed as 18.7 types it, in
+  parameter inference and the declared column types alike (`real * NULL` is `real`,
+  `date - NULL` is `integer`, was `date`); through wasm `n ^ $1` bound a fraction is now
+  `0A000`, pglet refusing a fractional `numeric` exponent, where it was answered as a float
 
 ## 0.3.0
 

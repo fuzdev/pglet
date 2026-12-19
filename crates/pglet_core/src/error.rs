@@ -212,6 +212,9 @@ pub enum WrongTypeRoute {
     Drop,
     /// `TRUNCATE` — `truncate_check_rel`, message only.
     Truncate,
+    /// `ALTER INDEX` other than its rename, over a table or a sequence —
+    /// `RangeVarCallbackForAlterRelation`, message only (measured on 18.7).
+    AlterIndex,
 }
 
 /// The catalog object a `DROP` names, for a dependency error's message.

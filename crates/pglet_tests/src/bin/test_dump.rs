@@ -208,6 +208,12 @@ const SELECT_INFINITY_ROWS: &str =
 /// must take the row it rejects and keep the constraint, unvalidated.
 const SELECT_NOT_VALID: &str = "SELECT n.id, n.a, c.convalidated FROM not_valid_probe n \
      CROSS JOIN pg_constraint c WHERE c.conname = 'not_valid_probe_pos' ORDER BY n.id";
+/// A `CHECK` whose name a `NOT NULL` of its table renders to after a rename: the dump
+/// writes it inside the `CREATE TABLE`, so both restores keep it (as a later
+/// `ADD CONSTRAINT` it is refused `42710` while `psql` exits `0`).
+const SELECT_NOT_NULL_NAMED_CHECK: &str = "SELECT c.conname::text AS conname \
+     FROM pg_constraint c JOIN pg_class r ON r.oid = c.conrelid \
+     WHERE c.contype = 'c' AND r.relname = 'nn_named' ORDER BY c.conname";
 const SELECT_LARGE_ROWS: &str = "SELECT id, body FROM large_probe ORDER BY id";
 const SELECT_LARGE_CHECK: &str = "SELECT count(*) FROM information_schema.check_constraints \
      WHERE constraint_name = 'large_probe_body_check' AND length(check_clause) > 6000";
@@ -283,7 +289,7 @@ const SELECT_BYTEA_DEFAULT: &str = "INSERT INTO bytea_probe (id) VALUES (90); \
      SELECT b, plain, escaped, hex FROM bytea_probe WHERE id = 90";
 
 /// Every compared `SELECT`, in one list so adding a table is a one-line change.
-const COMPARED_SELECTS: [&str; 44] = [
+const COMPARED_SELECTS: [&str; 45] = [
     SELECT_AUTHOR,
     SELECT_POST,
     SELECT_EXPR,
@@ -314,6 +320,7 @@ const COMPARED_SELECTS: [&str; 44] = [
     SELECT_LARGE_ROWS,
     SELECT_LARGE_CHECK,
     SELECT_NOT_VALID,
+    SELECT_NOT_NULL_NAMED_CHECK,
     SELECT_SHARED_NAME_ROWS,
     SELECT_SHARED_NAME_RESUME,
     SELECT_UNNAMED_INDEXES,
@@ -454,6 +461,9 @@ fn build_source() -> Database {
         "CREATE TABLE not_valid_probe (id INT PRIMARY KEY, a INT)",
         "INSERT INTO not_valid_probe VALUES (1, -1), (2, 5)",
         "ALTER TABLE not_valid_probe ADD CONSTRAINT not_valid_probe_pos CHECK (a > 0) NOT VALID",
+        "CREATE TABLE nn_named_was (a INT NOT NULL, CONSTRAINT nn_named_a_not_null CHECK (a > 0))",
+        "ALTER TABLE nn_named_was RENAME TO nn_named",
+        "INSERT INTO nn_named VALUES (1)",
         // Row 1: explicit values incl. a body needing COPY escaping (real tab +
         // newline + a literal backslash), a `timestamptz` (guards the UTC `+00`
         // round-trip), and a single-key `jsonb`. Row 2: DEFAULTs + NULLs.
@@ -1605,7 +1615,7 @@ async fn run_roundtrip(pg: &Client, pglet_config: &DbConfig) -> Result<(), Strin
     if row_counts
         != vec![
             2, 2, 3, 1, 1, 2, 2, 2, 2, 2, 1, 1, 1, 1, 2, 2, 1, 1, 1, 2, 1, 1, 2, 1, 9, 9, 3, 2, 1,
-            2, 2, 1, 2, 13, 5, 4, 6, 1, 1, 1, 1, 1, 9, 1,
+            2, 1, 2, 1, 2, 13, 5, 4, 6, 1, 1, 1, 1, 1, 9, 1,
         ]
     {
         return Err(format!(

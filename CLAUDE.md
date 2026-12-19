@@ -135,7 +135,9 @@ The engine-wide rules are worth having here. Each one is written out in full
   sub-plan's record, wherever it appears; the pass's own readers only type it from a
   cast written over it under a fold. An unknown (a bare string, a `NULL`, an
   undeclared `$N`) takes its fold's target type as a branch. As an arithmetic operand
-  no reader types it, so nothing converts it to its sibling's type. A bare string
+  it takes 18.7's resolution of `unknown op T` (`planner/expr.rs`'s
+  `unknown_operand_type`, which parameter inference, the fold-typing pass and both
+  declared-type walkers read), never its sibling's type by a cast. A bare string
   compared with an aggregate is read as the aggregate's type when that's certain. That's
   decided from the written pair at the aggregate's own level, where every column its
   argument names must bind, and never on the correlated re-run (`docs/coercion.md`

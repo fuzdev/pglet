@@ -36,7 +36,7 @@ mod walker_pins;
 
 use crate::Result;
 use crate::catalog::Schema;
-use crate::planner::{CteBody, DoExceptionHandler, Plan, UnperformedAlter};
+use crate::planner::{AlterRelationForm, CteBody, DoExceptionHandler, Plan, UnperformedAlter};
 
 // Re-export public types. The `Storage` trait + `NoopStorage` live in the
 // `pglet_core` leaf crate (one definition shared with the backends); re-export
@@ -353,6 +353,21 @@ pub fn execute_with_storage<S: Storage>(
                     table: table.clone(),
                 }
                 .into())
+            }
+            // 18.7 allows another relation kind under `ALTER INDEX` only for its rename,
+            // and refuses it ahead of the operation, so its `42809` comes before pglet's
+            // own refusal.
+            UnperformedAlter::Refused(_)
+                if matches!(form, AlterRelationForm::AlterIndex)
+                    && let Some(actual) = schema.relation_kind(table)
+                    && actual != crate::RelationKind::Index =>
+            {
+                Err(crate::Error::WrongObjectType {
+                    relation: table.clone(),
+                    actual,
+                    expected: crate::RelationKind::Index,
+                    route: crate::WrongTypeRoute::AlterIndex,
+                })
             }
             UnperformedAlter::Refused(refusal) => {
                 Err(crate::Error::NotImplemented((*refusal).to_string()))

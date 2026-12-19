@@ -1531,16 +1531,13 @@ impl Inference {
                         }
                     }
                 } else if matches!(
-                    op,
+                    op.operator_form(),
                     BinaryOp::Add
                         | BinaryOp::Sub
                         | BinaryOp::Mul
                         | BinaryOp::Div
                         | BinaryOp::Mod
                         | BinaryOp::Pow
-                        | BinaryOp::ModFn
-                        | BinaryOp::PowerFn
-                        | BinaryOp::PowFn
                 ) {
                     // `unknown op T`, and its call spellings `mod` / `power` / `pow`: 18.6
                     // tries `T op T` first, then the one candidate left (`ts + $1` is

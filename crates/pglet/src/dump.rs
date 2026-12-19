@@ -64,8 +64,9 @@ use std::fmt::Write as _;
 
 use pglet_core::Storage;
 use pglet_sql::catalog::{
-    Column, ColumnDefault, ConstraintEntryKind, ConstraintKind, ForeignKey, IdentityGeneration,
-    Index, IndexKey, Schema, Sequence, SequenceOwner, Table, constraint_def,
+    CheckConstraint, Column, ColumnDefault, ConstraintEntryKind, ConstraintKind, ForeignKey,
+    IdentityGeneration, Index, IndexKey, Schema, Sequence, SequenceOwner, Table, constraint_def,
+    make_object_name,
 };
 use pglet_sql::deparse::{
     RenderMode, bare_type_ident, quote_name_literal, quote_string_literal, render_expr,
@@ -134,8 +135,8 @@ pub fn dump_sql<S: Storage>(schema: &Schema, storage: &S) -> Result<String> {
         blocks.push(emit_create_type(name, members)?);
     }
 
-    // 3. Tables (no constraints inline except NOT NULL/DEFAULT — PK/UNIQUE/FK/CHECK
-    //    are added after the data). A `DEFAULT nextval(…)` is not inline either; see
+    // 3. Tables (no constraints inline except NOT NULL/DEFAULT and a CHECK named as a
+    //    NOT NULL is — PK/UNIQUE/FK/CHECK are added after the data). A `DEFAULT nextval(…)` is not inline either; see
     //    block 3c.
     let tables = sorted_tables(schema);
     for table in &tables {
@@ -582,6 +583,19 @@ fn default_names_a_sequence(default: &ColumnDefault) -> bool {
 /// to [`emit_nextval_default`] so that no `CREATE TABLE` names a sequence.
 fn emit_create_table(table: &Table) -> Result<String> {
     let mut out = format!("CREATE TABLE {} (\n", quote_ident(&table.name));
+    let inline_checks: Vec<String> = table
+        .checks
+        .iter()
+        .filter(|check| check_named_as_not_null(table, check))
+        .map(|check| {
+            Ok(format!(
+                "    CONSTRAINT {} {}",
+                quote_ident(&check.name),
+                constraint_def(ConstraintEntryKind::Check(check), RenderMode::Portable)?
+            ))
+        })
+        .collect::<Result<_>>()?;
+    let lines = table.columns.len() + inline_checks.len();
     for (i, col) in table.columns.iter().enumerate() {
         let mut line = format!("    {} {}", quote_ident(&col.name), column_type_sql(col)?);
         if !col.nullable {
@@ -592,7 +606,14 @@ fn emit_create_table(table: &Table) -> Result<String> {
         {
             let _ = write!(line, " DEFAULT {}", render_default(default)?);
         }
-        if i + 1 < table.columns.len() {
+        if i + 1 < lines {
+            line.push(',');
+        }
+        out.push_str(&line);
+        out.push('\n');
+    }
+    for (i, mut line) in inline_checks.into_iter().enumerate() {
+        if table.columns.len() + i + 1 < lines {
             line.push(',');
         }
         out.push_str(&line);
@@ -600,6 +621,19 @@ fn emit_create_table(table: &Table) -> Result<String> {
     }
     out.push_str(");");
     Ok(out)
+}
+
+/// Whether `check`'s name is the one a `NOT NULL` of `table` renders to
+/// (`<table>_<column>_not_null`), which a table rename or a declared name can give it.
+///
+/// Such a check is written inside the `CREATE TABLE`: as a later `ADD CONSTRAINT` it meets
+/// the `NOT NULL`'s name and is refused (`42710`) on both engines, and the restore goes on
+/// without it. Inline, pglet takes both under their names and 18.7 steps the `NOT NULL`'s
+/// (`EDGES.md` row 290), so the check survives either restore.
+fn check_named_as_not_null(table: &Table, check: &CheckConstraint) -> bool {
+    table.columns.iter().any(|col| {
+        !col.nullable && make_object_name(&table.name, &col.name, "not_null") == check.name
+    })
 }
 
 /// The Postgres DDL type spelling for a column: an enum type name, a `<element>[]`
@@ -995,7 +1029,14 @@ fn emit_table_constraints(blocks: &mut Vec<String>, schema: &Schema, table: &Tab
     // CHECK (a < 100))` emitted `ADD CONSTRAINT dc_check` twice — refused by stock
     // Postgres **and** by pglet's own restore. Every stored check now carries the name
     // the executor minted, so this reads it.
-    for check in &table.checks {
+    //
+    // A check named as a NOT NULL is not here: its table's `CREATE TABLE` holds it
+    // (`check_named_as_not_null`).
+    for check in table
+        .checks
+        .iter()
+        .filter(|check| !check_named_as_not_null(table, check))
+    {
         blocks.push(format!(
             "ALTER TABLE {} ADD CONSTRAINT {} {};",
             quote_ident(&table.name),
@@ -1801,6 +1842,45 @@ COPY g (id, \"order\", tags, note) FROM stdin;
         // The restored CHECK is live, so the predicate survived as a predicate.
         restored.execute("INSERT INTO t VALUES (1)").unwrap();
         assert!(restored.execute("INSERT INTO t VALUES (2)").is_err());
+    }
+
+    /// A check whose name a `NOT NULL` of its table renders to — here after the table's
+    /// rename — is written inside the `CREATE TABLE`, so the restore keeps it.
+    ///
+    /// Red with it written as a later `ADD CONSTRAINT` (refused `42710`, the check lost).
+    #[test]
+    fn a_check_named_as_a_not_null_reloads() {
+        let db = db_with(&[
+            "CREATE TABLE c1 (a INT NOT NULL, CONSTRAINT c2_a_not_null CHECK (a > 0))",
+            "ALTER TABLE c1 RENAME TO c2",
+        ]);
+        let dump = dump_sql(db.schema(), db.storage()).unwrap();
+        assert!(
+            dump.contains("CREATE TABLE c2 (\n    a integer NOT NULL,\n    CONSTRAINT c2_a_not_null CHECK ((a > 0))\n);"),
+            "{dump}"
+        );
+        assert!(!dump.contains("ADD CONSTRAINT c2_a_not_null"), "{dump}");
+        // The table has no rows: its `COPY` block, through its `\.`, is dropped.
+        let mut ddl = String::new();
+        for line in dump
+            .lines()
+            .filter(|line| !line.starts_with("COPY ") && *line != "\\.")
+        {
+            ddl.push_str(line);
+            ddl.push('\n');
+        }
+        let mut restored = Database::with_btree();
+        for statement in ddl.split(";\n").map(str::trim).filter(|s| !s.is_empty()) {
+            restored.execute(statement).unwrap();
+        }
+        assert_eq!(
+            dump_sql(restored.schema(), restored.storage()).unwrap(),
+            dump
+        );
+        assert!(
+            restored.execute("INSERT INTO c2 VALUES (0)").is_err(),
+            "the check is live"
+        );
     }
 
     #[test]
