@@ -99,10 +99,11 @@ the raw gate binds and would come off if the gzip budget did. No custom allocato
 Measured and not pulled, each under 4 KB: dropping `console_error_panic_hook` from default
 features (−2.2 KB; it costs the browser panic message, and the stripped profile re-adds the
 feature deliberately) and `wasm-opt --converge` (−1.1 KB raw / −3.0 KB gzip at +23 s per
-wasm build). Also not taken: `&dyn ColumnResolver` for the eval walk's generic resolver
-(−15 107 B raw at no measured query or parse slowdown), because it cost stack — it lowered
-the longest `SELECT 1+1+…` chain the wasm answered; under the statement-depth limit
-(`pglet_sql::depth`) its cost is stack margin, not re-measured.
+wasm build). `&dyn ColumnResolver` for the eval walk, once turned down because it lowered
+the longest `SELECT 1+1+…` chain the wasm answered, is now taken (§ One expression
+evaluator): under the statement-depth limit (`pglet_sql::depth`) its cost is stack margin,
+and the smallest `--stack-size` at which the wasm still reaches the limit and refuses
+`54001` measured the same before and after it, at 1 KiB resolution.
 
 Pulled: `Plan`'s postcard **`Deserialize`** is a hand-written impl that always fails.
 `Expr`'s boxed-subquery variants require the trait, but no accepted DDL stores a subquery,
