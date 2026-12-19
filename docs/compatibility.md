@@ -1479,9 +1479,11 @@ repeated FK *referenced* column is `42830`. `CREATE INDEX (a, a)` and an FK's
 
 **Divergences (silent):** a referential action written twice
 (`ON DELETE CASCADE ON DELETE SET NULL`) is accepted and the later one kept, where 18.6
-gives `42601` (`EDGES.md` row 289). A declared constraint can take the name 18.6 generates
-for a column's `NOT NULL` (`<table>_<column>_not_null`), which 18.6 refuses with `42710`
-for a `UNIQUE`, a foreign key or an `ADD CONSTRAINT` (`EDGES.md` row 290).
+gives `42601` (`EDGES.md` row 289). A column's `NOT NULL` holds its name
+(`<table>_<column>_not_null`) as 18.7's does, so a constraint declared under it later is
+`42710`; but a `CHECK` that holds the name first shares it with the `NOT NULL`, which 18.7
+steps to `<table>_<column>_not_null1`, and a declared `NOT NULL` name is not kept
+(`EDGES.md` row 290).
 
 ### INSERT column-list binding
 

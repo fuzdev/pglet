@@ -1200,15 +1200,23 @@ impl Schema {
         }
     }
 
-    /// Whether `table` already carries a constraint named `name`, of **any** of the
-    /// four kinds pglet models.
+    /// Whether `table` already carries a constraint named `name`, of **any** kind
+    /// 18.7 keeps in `pg_constraint`: `ConstraintNameIsUsed`'s question, asked by every
+    /// declared name that enters the table's constraint namespace (`ADD CONSTRAINT`,
+    /// `RENAME CONSTRAINT`, an index's rename).
     ///
     /// Postgres keeps one unique index on `pg_constraint (conrelid, conname)` spanning
-    /// CHECK, FOREIGN KEY, PRIMARY KEY and UNIQUE, so the kinds do not get separate
-    /// name pools (`42710`). The first two are stored on the table by name; the last
-    /// two are stored as their *index*, whose name is the constraint's name — so all
-    /// four are read here rather than from two half-namespaces that cannot see each
-    /// other.
+    /// CHECK, FOREIGN KEY, PRIMARY KEY, UNIQUE and NOT NULL, so the kinds do not get
+    /// separate name pools (`42710`). The first two are stored on the table by name; the
+    /// next two are stored as their *index*, whose name is the constraint's name; a
+    /// `NOT NULL` is stored as no record and counts under the name pglet renders for it
+    /// (`<table>_<column>_not_null`, as `pg_constraint` reads it). All five are read
+    /// here rather than from half-namespaces that cannot see each other: on 18.7,
+    /// `ALTER TABLE t ADD CONSTRAINT t_a_not_null CHECK (…)` over a `NOT NULL` column
+    /// `a` is `42710`, as are the `UNIQUE`, `PRIMARY KEY` and foreign-key spellings and
+    /// a rename to that name. A `CREATE TABLE`'s or an `ADD COLUMN`'s own `NOT NULL`s are
+    /// not in the catalog yet; the statement claims their names where 18.7 mints them
+    /// (`EDGES.md` row 290 holds the step 18.7 takes and pglet does not).
     #[must_use]
     pub fn constraint_name_taken(&self, table: &str, name: &str) -> bool {
         self.constraint_marked_index(table, name).is_some()
@@ -1218,6 +1226,9 @@ impl Schema {
                     .map(|c| c.name.as_str())
                     .chain(t.foreign_keys.iter().map(|fk| fk.name.as_str()))
                     .any(|existing| existing == name)
+                    || t.columns.iter().any(|c| {
+                        !c.nullable && make_object_name(&t.name, &c.name, "not_null") == name
+                    })
             })
     }
 
@@ -1848,6 +1859,20 @@ mod constraint_name_scopes {
         assert!(!s.constraint_name_taken("t2", "ck"));
         assert!(!s.constraint_name_taken("t2", "fkey"));
         assert!(!s.constraint_name_taken("t1", "uq"));
+    }
+
+    #[test]
+    fn declared_name_gate_counts_not_null() {
+        let mut s = schema();
+        // A nullable column holds no `NOT NULL` name.
+        assert!(!s.constraint_name_taken("t1", "t1_a_not_null"));
+        if let Some(t) = s.get_table_mut("t1") {
+            t.columns[0].nullable = false;
+        }
+        // 18.7 stores the `NOT NULL` under the name pglet renders, so a declared name
+        // meeting it is `42710`; another table's is still free.
+        assert!(s.constraint_name_taken("t1", "t1_a_not_null"));
+        assert!(!s.constraint_name_taken("t2", "t1_a_not_null"));
     }
 
     #[test]

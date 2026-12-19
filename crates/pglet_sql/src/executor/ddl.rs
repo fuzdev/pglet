@@ -1698,6 +1698,20 @@ pub fn execute_create_table<S: Storage>(
         })
         .collect::<Result<Vec<_>>>()?;
 
+    // Each `NOT NULL` is named after the CHECKs and before the indexes: on 18.7
+    // `CREATE TABLE s (a INT NOT NULL, CONSTRAINT s_a_not_null UNIQUE (a))` is `42710`
+    // (the foreign-key and `PRIMARY KEY` spellings too), while a CHECK of that name is
+    // accepted and the `NOT NULL` steps to `s_a_not_null1`, a step pglet leaves undone.
+    for c in &table_columns {
+        if !c.nullable
+            || unique_constraints
+                .iter()
+                .any(|uc| uc.is_primary && uc.columns.contains(&c.name))
+        {
+            names.claim_not_null(&c.name);
+        }
+    }
+
     let index_names: Vec<String> = unique_constraints
         .iter()
         .map(|uc| names.mint_constraint_index(uc))
@@ -2244,6 +2258,17 @@ impl<'a> ConstraintNames<'a> {
     /// See [`Self::mint_constraint`].
     fn mint_foreign_key(&mut self, fk: &ForeignKeyDef) -> Result<String> {
         self.mint_constraint(fk.name.as_deref(), &fk.columns.join("_"), "fkey")
+    }
+
+    /// Claim the name of `column`'s `NOT NULL` — the name pglet renders for it, which
+    /// 18.7 mints for it — so a later declared constraint of that name is `42710`.
+    ///
+    /// Never an error: 18.7 *chooses* a `NOT NULL`'s name, stepping it around one
+    /// already held, where pglet renders the one name and leaves the step undone
+    /// (`EDGES.md` row 290).
+    fn claim_not_null(&mut self, column: &str) {
+        self.claimed_constraints
+            .insert(make_object_name(self.table, column, "not_null"));
     }
 
     /// Claim a `CHECK` or `FOREIGN KEY` name — the constraint namespace only.
@@ -3525,6 +3550,15 @@ pub fn execute_alter_table_add_column<S: Storage>(
                 .cloned()
                 .collect(),
         );
+        // The added column's `NOT NULL` (a `PRIMARY KEY` implies one) holds its name
+        // before any of the column's constraints is named: `ATExecAddColumn` adds it
+        // ahead of both later passes, so on 18.7 `ADD COLUMN d INT NOT NULL CONSTRAINT
+        // t_d_not_null CHECK (…)` is `42710`, as are the `UNIQUE`, `PRIMARY KEY` and
+        // `REFERENCES` spellings. Where an existing constraint already holds the name,
+        // 18.7 steps the `NOT NULL`'s instead, which pglet cannot (`EDGES.md` row 290).
+        if !new_column.nullable || column_uniques.iter().any(|uc| uc.is_primary) {
+            names.claim_not_null(&new_column.name);
+        }
         let index_names = column_uniques
             .iter()
             .map(|uc| names.mint_constraint_index(uc))
@@ -5267,7 +5301,7 @@ fn rename_index(schema: &mut Schema, index_name: &str, new_name: &str) -> Result
         .into());
     };
     if index.constraint_kind().is_some()
-        && table_constraint_name_taken(schema, &index.table_name, new_name)
+        && schema.constraint_name_taken(&index.table_name, new_name)
     {
         return Err(crate::CatalogError::ConstraintAlreadyExists {
             constraint: new_name.to_string(),
@@ -5280,16 +5314,6 @@ fn rename_index(schema: &mut Schema, index_name: &str, new_name: &str) -> Result
         schema.indexes.insert(new_name.to_string(), index);
     }
     Ok(())
-}
-
-/// Whether a constraint of `table`, of any kind 18.6 keeps in `pg_constraint`, is named
-/// `name`: `ConstraintNameIsUsed`'s question. Unlike
-/// [`Schema::constraint_name_taken`] it counts a `NOT NULL`, which 18.6 stores under the
-/// name pglet renders for it.
-fn table_constraint_name_taken(schema: &Schema, table: &str, name: &str) -> bool {
-    crate::catalog::constraint_entries(schema)
-        .iter()
-        .any(|e| e.table.name == table && e.name() == name)
 }
 
 /// What `ALTER TABLE … RENAME CONSTRAINT` found under the old name, owned, so the
@@ -5352,7 +5376,7 @@ pub fn execute_alter_table_rename_constraint(
         }
         Some(RenamedConstraint::Index(index_name)) => rename_index(schema, &index_name, new_name)?,
         Some(kind @ (RenamedConstraint::Check | RenamedConstraint::ForeignKey)) => {
-            if table_constraint_name_taken(schema, table_name, new_name) {
+            if schema.constraint_name_taken(table_name, new_name) {
                 return Err(crate::CatalogError::ConstraintAlreadyExists {
                     constraint: new_name.to_string(),
                     table: table_name.to_string(),

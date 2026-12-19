@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "42710",
+    "message": "constraint \"accnn_d_not_null\" for relation \"accnn\" already exists"
+  }
+}

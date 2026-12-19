@@ -138,6 +138,7 @@ inside a table.
 | 13 | two clauses of one statement independently wrong | names the `RETURNING` error where the neighbour's is a *value* error in the row source or a *relation* error in `FROM` | names the clause `analyze.c` reaches first | loud, wrong error named | — the divergence is unpinned; what the fixtures pin is the clause order the lowerings do follow | error order — the clauses follow |
 | 28 | `CREATE`/`DROP`/`ALTER`/`TRUNCATE` over `noschema.t`, `SELECT noschema.f()`, and a qualified schema or index name (`CREATE`/`DROP SCHEMA noschema.qq`, `CREATE INDEX noschema.i`) | `42P01`, those last three included; a function call strips the qualifier and answers | `3F000` to the first two; `42601` to the last three, whose qualification its grammar refuses | loud on the DDL side, its one `42P01` wrong against both of 18.6's codes; **silent** on a function call | — | A foreign schema qualifier is |
 | ~~30~~ | **closed** — a qualifier **no frame claims**, in any clause | bound a bare or suffix name and answered, **including deleting the wrong row**; now `42P01` / `42703` / `42702` as PG | `42P01` | closed class; residuals mostly **loud** over-rejections and wrong codes, a few silent and one of those a write — named in the bullet | 20 fixtures under `select/`, `delete/`, `update/`, `information_schema/` + `crates/pglet/tests/scope_relation_identity.rs` | Qualifier-blind name resolution |
+| 344 | a derived table's column that projects an enclosing query's column bare — `(SELECT o.a AS x) d` inside a sub-plan — compared with a typed value in that sub-plan, `… EXISTS (SELECT 1 FROM (SELECT o.a AS x) d WHERE d.x = 2)` | `42883 operator does not exist: text = integer` (`text > integer`) | the comparison over the enclosing row's value, as `integer` | loud — a refusal where 18.7 answers | — none; a faithful fixture is red | types an enclosing column it projects as text |
 | ~~31~~ | **closed** — `ON CONFLICT … DO UPDATE` naming a missing column on an INSERT that hits no conflict. **Residual:** the `ON CONFLICT` **arbiter**, `ON CONFLICT (nosuchcol)` and the `… (a) WHERE nosuchcol > 0` spelling | the headline wrote its row and is now `42703`/`42P01` at plan time; the arbiter completes `Parse`, answers `NoData`, and raises `42P10` at `Execute` | `42703` at `Parse`, failing the client's prepare outright | loud, late **and** miscoded — the one missing-column spelling that diverges in phase as well as in code | — nothing pins the arbiter; the closed headline is pinned by `insert/on_conflict_action_*` + `a_do_update_name_error_refuses_a_non_conflicting_insert` | missing-column spelling that defers |
 | 46 | a name **nested** inside an `ORDER BY` key (`ORDER BY lbl+0`, `-lbl`) over a FROM relation the scope does not register as columns-**exhaustive** — now only a **catalog view** or a scan of a table the catalog lacks | binds the output column; `SELECT table_name AS q FROM information_schema.tables t ORDER BY q \|\| ''` answers here | binds the FROM column, or `42703` where no relation carries the name | silent (wrong row order; rows where 18.6 refuses) | — none for the residual; closed for `Plan::Project`, `Plan::Aggregate` and `Plan::Window` (the last two by junk columns, `select/window_order_by_*`, `group_by_order_by_*`) | a name **nested** inside a sort key |
 | ~~71~~ | **closed** — `x ISNULL` / `x NOTNULL`, the two postfix null tests `gram.y` spells as one word | the operand under a column named `isnull`/`notnull`; now the null test | `f`/`t` — the null test | closed — the class's **silent** residual is a single-field interval cast (`'1 year 2 mons'::interval year`); loud: `isnull(1)` is `42601` against `42883` | `operators/isnull_*`, `operators/notnull_*`, `test_keywords` | unparsed trailing word became an output alias |
@@ -301,7 +302,7 @@ inside a table.
 | 285 | an index key expression or predicate calling a function 18.6 does not mark `IMMUTABLE` — `((now()))`, `(concat(b, 'x'))`, `((ts::text))`, `WHERE current_user = 'x'` | builds the index | `42P17 functions in index expression must be marked IMMUTABLE` (`… index predicate …`) | **silent** — and the dump's `CREATE INDEX` is refused by 18.6, psql exiting `0` | — none; pglet accepts where 18.6 errors | builds over a function 18.6 does not mark |
 | 286 | `information_schema.columns.column_default` for a `nextval` default whose sequence name needs quoting — mixed case, a space, a non-ASCII letter | the bare name inside the literal: `nextval('Up_id_seq'::regclass)` | the quoted name: `nextval('"Up_id_seq"'::regclass)` | silent — a rendering, the schema differ's; the dump quotes the name | — a faithful fixture is red | bare inside the literal |
 | 289 | a foreign key's referential action written twice — `REFERENCES p ON DELETE CASCADE ON DELETE SET NULL`, the `ON UPDATE` pair — at a column, a table constraint, `ADD CONSTRAINT` or `ADD COLUMN` | accepted, the later action kept | `42601 syntax error at or near "DELETE"` | **silent** — a statement 18.6 refuses builds a constraint | — none; pglet accepts where 18.6 errors | the later action kept |
-| 290 | a declared constraint named as the engine names a column's `NOT NULL` — `CREATE TABLE s (a INT NOT NULL, CONSTRAINT s_a_not_null CHECK (a > 0))`, or one added by `ALTER TABLE` over an existing `NOT NULL` column | accepted; two `pg_constraint` rows share the name, and `DROP CONSTRAINT` of it is `0A000` | the `CHECK` at `CREATE TABLE` is accepted, the `NOT NULL` named `s_a_not_null1`; a `UNIQUE` or foreign key of that name, and the `ALTER TABLE`, are `42710` | **silent** — an accept where 18.6 refuses, and the `CHECK` table's dump loses the `CHECK` on 18.6, psql exiting `0` | — a faithful fixture is red | holds no record for a `NOT NULL` |
+| 290 | a constraint holding a column's `NOT NULL` name before the `NOT NULL` is named — a `CHECK` at `CREATE TABLE s (a INT NOT NULL, CONSTRAINT s_a_not_null CHECK (a > 0))`, one already there at `SET NOT NULL` — and a declared `NOT NULL` name | the `CHECK` and the `NOT NULL` both read `s_a_not_null`, and `DROP CONSTRAINT` of it is `0A000`; a constraint declared as the stepped name (`s_a_not_null1`) accepted; a declared `NOT NULL` name read back as `s5_a_not_null`, and beside a `CHECK` of the same name accepted | the `NOT NULL` steps to `s_a_not_null1`, which a later declared constraint of that name meets (`42710`); `nn`, and `23505` beside the `CHECK` | **silent** — the `CHECK` table's dump loses the `CHECK` on 18.7, psql exiting `0`; an accept where 18.7 refuses; another name read back | — a faithful fixture is red; the closed members' fixtures are listed in the bullet | holds no record for a `NOT NULL` |
 | 333 | the `pg_constraint` name of a column's `NOT NULL` after `ALTER TABLE … RENAME TO` or `RENAME COLUMN` | `<new table>_<new column>_not_null` — rendered from the names, never stored | the name it was created under | **silent** in `pg_constraint`; **loud** at `VALIDATE CONSTRAINT`, which reads the name: the old name `42704` here, the new one accepted where 18.7 answers `42704` | — a faithful fixture is red | rendered from the current names |
 | 338 | `ALTER TABLE … RENAME CONSTRAINT` of a column's `NOT NULL` | `0A000` | renames it | loud — an over-refusal | `ddl/alter_table_rename_constraint_not_null_loud.sql` (any error passes) | A `NOT NULL` constraint cannot be renamed |
 | 339 | the `54000` an entry too large for an index raises, after `ALTER INDEX … RENAME TO`, `ALTER TABLE … RENAME CONSTRAINT` or `ALTER TABLE … RENAME TO` over the index, until a reopen | names the index's old name | names the new one | **silent** — the message alone; the code and the refusal are right | — a faithful fixture is red | names a renamed index by its old name |
@@ -335,6 +336,8 @@ inside a table.
 | ~~57~~ | **closed** — a `$N` whose type parse analysis cannot determine — `WHERE $1 IS NULL`, `count($1)`, `($1 IS NULL OR c = $1)` | `42P18` / `42P08` before any value is bound, at `Parse` on the native server | `42P18 could not determine data type of parameter $1`; `42P08` where a later occurrence types it | closed — the shapes still accepted or newly refused are row 276 | `params/undetermined_param_*`; `undetermined_param.rs`, the server's `Parse` test, the wasm and npm suites | cannot determine a parameter's type |
 | 276 | a null test (or `"any"` argument) ahead of the occurrence typing its parameter, where the plan cannot time them — a B-tree-lifted conjunct, a set operation's side, an `INSERT` row's or `SET` list's bare entry; a parameter typed only in an unread `WITH` or by an unmodelled OID; the refusal's rank | accepted; `42P18` where the typing is unseen; the refusal ahead of an error raised at execution | `42P08`; answers where the typing is unseen; the other error | **silent** — accepted where 18.6 refuses, the index members on the accelerated build only; **loud** where the typing is unseen (refused where 18.6 answers) and for the rank members (another SQLSTATE) | — no fixture: pglet answers where 18.6 errors, and `@profile-lock` cannot hold a profile-divergent member | The order of two occurrences is not always kept |
 | 183 | a `$N` whose type 18.6 takes from the other operand of `IN (…)`, `= ANY (ARRAY[…])`, `IN (SELECT …)` or `AT TIME ZONE`, or from an `IS TRUE` test — `SELECT $1 IN (1, 2)` | `ParameterDescription` OID `0`; a text `Bind` of `1` then answers `42883 text = integer` (`0A000` for `AT TIME ZONE`) | the other side's type (`23`, `20`, `1184`, `16`), and the answer | silent in the report, loud on the value path where the list is typed | — none | takes its type from the other operand |
+| 341 | a `$N` operand of an arithmetic operator, sent untyped — `$1 * 0`, `$1 + 1`, `a + $1`, `(SELECT …) + $1`, `(SELECT $1 + 1)` — in a select list, `WHERE`, `SET` or `VALUES` | no type inferred: `ParameterDescription` OID `0`; a text bind (the native server, a JS string through the wasm binding) is `42804 operator * requires numeric operands` | the other operand's type (`integer` for each spelling), and the answer | loud on the value path; silent in the report; a JS number through the wasm binding answers (row 288) | — none; the harness binds with the OIDs the server reports | infers no type across an arithmetic operator |
+| 345 | a `$N` only a read-only `WITH` query the statement never reads holds — `WITH x AS (SELECT $1::jsonb AS a) SELECT 1` | not counted: the native server's statement takes no parameter (`08P01 bind message supplies 1 parameters, but prepared statement "" requires 0`); the wasm binding decodes it by its JS type, refusing an object or array | counted and typed from the CTE (`{jsonb}`), the value read through that type (`22P02` for `abc` as `int`), and the answer | loud — a refusal where 18.7 answers; an answer where it refuses a bad value | — none; the harness binds with the OIDs the server reports | counts no parameter of an unread `WITH` query |
 | 184 | an operator 18.6 resolves and pglet implements nothing for — `1 & 1`, `5 # 3`, `1 \| 2`, `jsonb #- '{a}'`, `jsonb @? '$.a'`, `@@`, prefix `~ 5`, `<->`, and `U&"x"`, whose `&` is now an operator rather than a name | `42883 operator does not exist: <left> <op> <right>`, at the statement's analysis | the operator's answer (`1`, `6`, `3`, `{}`, `t`, `t`, `-6`, `1.41…`) — and for `U&"x"` the identifier `x` | loud — an error where 18.6 answers | `operators/generic_operator_*.sql` (the refusal, its message, the prefix form and the trailing-sign rules) | operator pglet implements nothing for |
 | ~~58~~ | **closed** — a `sum`/`min`/`max` whose argument the executor walk types `text`, over a FROM whose relations are **all zero-column**, and any aggregate over the column such a projection emits | **closed** — the simple leg declared `701` over a `text` value against `Describe`'s `25`, and an enclosing aggregate's gate read that guess, so `sum`/`avg` answered one NULL row | `25` on both legs; `42883 function sum(text) does not exist` for the enclosing aggregate | closed — the residual is not this arm's: `sum(NULL)`/`avg(NULL)` answer a NULL row against 18.6's `42725`; `sum('abc')` is `42883` | `select/zero_column_relation_aggregate_declared_types.sql` + `select/zero_column_relation_sum_over_text_loud.sql`, and `executor::walker_pins`'s merged cell C | A zero-column relation reached an arm recorded dead |
 | ~~59~~ | **closed** — `SELECT *` over a **zero-column relation** | the simple leg sent **no `RowDescription` and no `DataRow`s** under command tag `SELECT 2`; the extended leg answered `NoData` and then two zero-column `DataRow`s | an empty `RowDescription` (`fields=0`) plus two zero-column `DataRow`s, on **both** legs | closed — and with it the aborted-block `Describe` gate (`resultDesc != NULL`); the residual is rows 63 and 64, neither this rule's | `select/zero_column_relation_star.sql`, its **text** leg only, plus three raw-frame tests in `crates/pglet_server`'s `handlers::tests` the harness cannot reach | Closed: the zero-column result set is not described |
@@ -405,6 +408,8 @@ inside a table.
 | 176 | a positioned error in a later statement of a multi-statement simple `Query` — `SELECT 1; SELECT 1 1`, `SELECT 1;    SELECT 1::float(0)` | `P` counted from the start of that statement: `10`, `17` | `P` counted from the start of the message: `20`, `30` | loud, a wrong field value — the caret points elsewhere | — none | counts from that statement |
 | 77 | a wrong-kind relation on a route 18.6 words with a sentence pglet does not spell — `REFERENCES <a sequence>`, `INSERT`/`UPDATE`/`DELETE` on one, `ALTER TABLE <an index or sequence>`, `SELECT * FROM <a sequence>` | `42809 cannot open relation "x"` — `validate_relation_kind`'s wording — plus `This operation is not supported for {indexes,sequences}.` in `D` | one wording per route; the sequence scan answers `last_value \| log_cnt \| is_called` | loud, and the **SQLSTATE agrees on every route** — what diverges is `M`, plus, on two routes, a `D` pglet invents | five `sequences/*` fixtures carry a justified `-- @no-error-fields:` naming 18.6's wording for their route; route (c) has no fixture and no field to compare | 18.6's other wrong-kind wordings |
 | 78 | a **column-alias list on a FROM item** — `FROM t AS k(y)` over a base table, over a derived table, or over a CTE reference. Only `( VALUES … )`, `unnest(…)` and `generate_series(…)` items parse one | `42601 syntax error … found '('`, masked as `42703 "y"` whenever the projection also names a column the list would have created | the columns renamed positionally, as a CTE's `name(cols)` list does — `FROM t AS k(y)` over `t(a, b)` is `y \| b` | loud, both faces | — none possible: pglet refuses where 18.6 answers, so no `@expect-error` fixture can hold either face; the routes that do parse a list are pinned | A FROM item takes no column-alias list |
+| 342 | an `ON CONFLICT ON CONSTRAINT name` arbiter — `INSERT … ON CONFLICT ON CONSTRAINT t_pkey DO NOTHING`, and its `DO UPDATE` spelling | `42601 syntax error: expected 'do', found 'on'` | arbitrates on the named constraint's index; `42704` for a name the table lacks | loud — a refusal where 18.7 answers | — none; a faithful fixture is red | reads no `ON CONSTRAINT` arbiter |
+| 343 | a `WITH` holding a data-modifying statement nested in a read — a derived table's, an `EXISTS` subquery's, a scalar subquery's, or a CTE body's — `SELECT * FROM (WITH w AS (INSERT … RETURNING id) SELECT id FROM w) s` | `42601 syntax error: expected 'select', found 'with'`; `0A000 … WITH / VALUES subquery not yet supported` as a scalar subquery | `0A000 WITH clause containing a data-modifying statement must be at the top level` | loud — another code | — none; a faithful fixture is red | reads no `WITH` nested in a read |
 | ~~79~~ | **closed** — a duplicate `WITH` query name whose first *declaration* also fails its own arity check | `42712`, and a body's own **syntax** error still outranks both | the same | closed | `cte/duplicate_cte_name_beats_{an_earlier,a_later}_arity_error.sql` and `cte/duplicate_cte_name_loses_to_a_body_syntax_error.sql` | The `WITH` duplicate scan runs before the arity checks |
 | 80 | **an error pglet raises while it walks a `WITH` list, pre-empting the one 18.6 reports** — under a plain `WITH`, a body's plan-time error or a deferred verdict ahead of the verdict 18.6 gives; under `WITH RECURSIVE`, the cases the bullet enumerates | the walk's error | `42712` / `42P10` / `42601` / `42P19` | loud, wrong code | the deferred arms are pinned by `cte/arity_deferred_to_a_later_body_syntax_error.sql`, `with_recursive/arity_deferred_on_the_no_combinator_degrade.sql` and the precedence fixtures under `with_recursive_list/`; the eager members cannot be pinned | pglet has no raw-parse phase to hang the `WITH` scan on |
 | ~~157~~ | **closed** — a CTE listed after a genuinely recursive CTE in one `WITH RECURSIVE` list whose body reads it, and the list's other limits: a forward reference, a second recursive CTE, a cycle | answers as 18.6 does; a cycle is `0A000 mutual recursion between WITH items is not implemented` | the same | closed — one member had been silent (a forward reference read a same-named base table); what the repair leaves includes rows 80, 160, 161 and 162, and row 167 through a CTE whose own body is a parenthesized query | `with_recursive_list/` — `later_cte_reads_recursive`, `forward_reference_shadows_a_table`, `recursive_term_reads_earlier_recursive`, `mutual_recursion_loud` and their siblings | keyed on the name being defined |
@@ -21872,34 +21877,54 @@ inside a table.
   **Silent** — a statement 18.6 refuses builds a constraint, under the action written
   last. Reach: ordinary DDL holding the slip. No fixture: pglet accepts where 18.6 errors.
 
-- **290 · pglet holds no record for a `NOT NULL`, so a declared constraint can take the name
-  18.6 gives one.** 18.6 stores each `NOT NULL` as a `pg_constraint` row named
-  `<table>_<column>_not_null`, minted through `ChooseConstraintName` so that it steps
-  around the statement's declared names, and refuses a later constraint of a taken name.
-  pglet renders that row where `pg_constraint` is read (row 278's residual) and its name
-  pool does not hold it. Measured through the npm package and the native server, both
-  build profiles agreeing:
+- **290 · pglet holds no record for a `NOT NULL`, so it cannot step the name 18.7 gives one.**
+  18.7 stores each `NOT NULL` as a `pg_constraint` row named `<table>_<column>_not_null`
+  (or the declared `CONSTRAINT nn NOT NULL` name), minted through `ChooseConstraintName` so
+  that it steps around a name already held, and refuses a later constraint of a taken name.
+  pglet renders that row where `pg_constraint` is read (row 278's residual), from the
+  table's and the column's names, and stores none.
 
-  | statement | pglet | 18.6 |
+  **Closed: a declared name meeting a `NOT NULL` already named.** The table's constraint
+  namespace (`Schema::constraint_name_taken`, which `ADD CONSTRAINT`, `RENAME CONSTRAINT`
+  and an index's rename read) counts the rendered `NOT NULL` names, and `CREATE TABLE` and
+  `ADD COLUMN` claim each `NOT NULL`'s name where 18.7 mints it: after the CHECKs and before
+  the indexes and foreign keys at `CREATE TABLE`, before every constraint of the column at
+  `ADD COLUMN` (a `PRIMARY KEY`'s column included). Measured on 18.7 and on pglet, each
+  `42710` on both now: `ALTER TABLE s2 ADD CONSTRAINT s2_a_not_null …` over a `NOT NULL`
+  column `a`, as a `CHECK`, `UNIQUE`, `PRIMARY KEY` or foreign key; `RENAME CONSTRAINT`
+  and `ALTER INDEX … RENAME TO` to it; `ALTER TABLE t ADD COLUMN d INT NOT NULL CONSTRAINT
+  t_d_not_null CHECK (…)`, and its `UNIQUE`, `REFERENCES` and `PRIMARY KEY` spellings;
+  `CREATE TABLE s3 (a INT NOT NULL, CONSTRAINT s3_a_not_null UNIQUE (a))`, the
+  `PRIMARY KEY` and foreign-key spellings, and a `CHECK` and a `UNIQUE` both declared under
+  that name. Fixtures: `ddl/alter_add_check_name_taken_by_not_null_loud`,
+  `ddl/alter_add_unique_name_taken_by_not_null_loud`,
+  `ddl/alter_rename_constraint_to_not_null_name_loud`,
+  `ddl/add_column_check_name_taken_by_its_not_null_loud`,
+  `ddl/create_table_unique_name_taken_by_not_null_loud`,
+  `ddl/create_table_fk_name_taken_by_primary_key_not_null_loud`.
+
+  **Open: the step.** Measured through the native server, against 18.7:
+
+  | statement | pglet | 18.7 |
   | --- | --- | --- |
-  | `CREATE TABLE s (a INT NOT NULL, CONSTRAINT s_a_not_null CHECK (a > 0))`, and with the `CHECK` at the column, and with the `NOT NULL` added later by `SET NOT NULL` | accepted; the `CHECK` and the `NOT NULL` both read `s_a_not_null` | accepted; the `NOT NULL` is `s_a_not_null1` |
-  | `CREATE TABLE s2 (a INT NOT NULL)`, then `ALTER TABLE s2 ADD CONSTRAINT s2_a_not_null CHECK (a > 0)` | `ALTER TABLE` | `42710 constraint "s2_a_not_null" for relation "s2" already exists` |
-  | `CREATE TABLE s3 (a INT NOT NULL, CONSTRAINT s3_a_not_null UNIQUE (a))` | accepted | `42710` |
-  | `CREATE TABLE s9 (a INT NOT NULL, b INT CONSTRAINT s9_a_not_null REFERENCES s8)` | accepted | `42710` |
+  | `CREATE TABLE s (a INT NOT NULL, CONSTRAINT s_a_not_null CHECK (a > 0))`, and with the `CHECK` at the column | accepted; the `CHECK` and the `NOT NULL` both read `s_a_not_null` | accepted; the `NOT NULL` is `s_a_not_null1` |
+  | `CREATE TABLE x (a INT, CONSTRAINT x_a_not_null CHECK (a > 0))`, then `ALTER TABLE x ALTER COLUMN a SET NOT NULL`; likewise `ADD COLUMN b INT NOT NULL` over a `CHECK` named `w_b_not_null` | `ALTER TABLE`; both read the one name | `ALTER TABLE`; the `NOT NULL` is `x_a_not_null1` |
+  | `CREATE TABLE s10 (a INT NOT NULL, CONSTRAINT s10_a_not_null CHECK (a > 0), CONSTRAINT s10_a_not_null1 UNIQUE (a))` | accepted | `42710 constraint "s10_a_not_null1" …` |
   | `CREATE TABLE s5 (a INT CONSTRAINT nn NOT NULL, CONSTRAINT nn CHECK (a > 0))` | accepted | `23505 … "pg_constraint_conrelid_contypid_conname_index"` |
   | `CREATE TABLE s5 (a INT CONSTRAINT nn NOT NULL)` — a declared `NOT NULL` name, read back from `pg_constraint` | `s5_a_not_null` | `nn` |
   | `ALTER TABLE s DROP CONSTRAINT s_a_not_null`, over the first line's `s` | `0A000` — two constraints of `s` hold the name, and the drop refuses to pick one; the `CHECK` still enforces | drops the `CHECK` |
 
   The first line is accepted on both and costs a dump: the native server's dump of `s`
   writes `ALTER TABLE s ADD CONSTRAINT s_a_not_null CHECK ((a > 0))` after a `CREATE TABLE`
-  at which 18.6 has already minted that name for the `NOT NULL`, so the restore answers
-  `42710`, psql exits `0`, and the table stands without its `CHECK` (measured) — the
-  database-state invariant `docs/sequences.md` states, broken by short names. **Silent** —
-  a lost constraint on the first line, an accept where 18.6 refuses on the lines after it,
-  and another name read back on the next; the drop is loud (`crates/pglet`'s
-  `drop_constraint` tests).
+  at which 18.7 has already minted that name for the `NOT NULL`, so the restore answers
+  `42710`, psql exits `0`, and the table stands without its `CHECK` (measured on 18.6) —
+  the database-state invariant `docs/sequences.md` states, broken by short names.
+  **Silent** — a lost constraint on the first two lines, an accept where 18.7 refuses on
+  the next two, and another name read back on the one after; the drop is loud
+  (`crates/pglet`'s `drop_constraint` tests). Closing the step needs a stored `NOT NULL`
+  name, a catalog change.
   Reach: ordinary for the DDL through the npm package, which has no dump; the dump is the
-  native server's. No fixture: a faithful one is red.
+  native server's. No fixture for the open members: a faithful one is red.
 
 - **291 · An identifier is kept whole, where 18.6 cuts it to 63 bytes.** 18.6 truncates each
   identifier to `NAMEDATALEN - 1` bytes where the scanner reads it, under `NOTICE 42622
@@ -23068,3 +23093,78 @@ inside a table.
   an accept where 18.7 refuses for the name. Reach: rare. Closing the name member means
   reserving the word in the lexer, which every place that reads it as a word then has to
   take as the keyword. No fixture: a faithful one is red.
+
+- **341 · pglet infers no type across an arithmetic operator.** A `$N` sent untyped beside
+  an arithmetic operator takes its type from the other operand on 18.7 and from nothing
+  here (`param_types.rs` has no rule there; `docs/param_binding.md` § Deferred / known
+  gaps). Measured on `main` three ways: the inference walk (`infer_param_types`) leaves
+  each of the spellings below `None`; the native server, bound the text `5`, is
+  `42804 operator * requires numeric operands` (`+` for the others); the wasm binding is
+  `42804` bound the JS string `'5'` and answers bound the number `5`, which it decodes by
+  its JS type (row 288). 18.7's `PREPARE` reports `{integer}` for every one and answers:
+  `SELECT $1 * 0`, `SELECT 0 * $1`, `SELECT $1 + 1`, `SELECT a + $1 FROM t` over an `INT`
+  `a`, `… WHERE a = $1 * 0`, `SELECT (SELECT 1) + $1`, `SELECT $1 + (SELECT 1)`,
+  `SELECT (SELECT $1 + 1)`, `UPDATE t SET a = $1 * 0`, `UPDATE t SET a = (SELECT 1) + $1`,
+  `UPDATE t SET a = (SELECT $1 + 1)`, and `INSERT INTO t (a) VALUES ($1 * 0)`. A cast on
+  the parameter (`$1::int * 0`) or a declared OID types it, as on 18.7. A driver that
+  checks the `ParameterDescription`, or that types from it, refuses or mis-sends each.
+  Row 183 is the same report for a `$N` beside `IN`, `ANY`, `AT TIME ZONE` and `IS TRUE`.
+  **Loud** on the value path where the bound value is text; silent in the report. Reach:
+  ordinary, wherever a consumer adds a parameter to a number without a cast. No fixture:
+  the harness binds with the OIDs the server reports (`tests/README.md` § `@param`).
+
+- **342 · pglet reads no `ON CONSTRAINT` arbiter.** `INSERT INTO oc VALUES (1, 2) ON
+  CONFLICT ON CONSTRAINT oc_pk DO NOTHING`, and the `DO UPDATE SET v = excluded.v`
+  spelling, are `42601 syntax error: expected 'do', found 'on'` here, measured on `main`
+  through the native server; 18.7 arbitrates on the constraint's index (`INSERT 0 0`, then
+  the row updated) and refuses a name the table lacks with `42704 constraint "nope" for
+  table "oc" does not exist`. The column-list, expression and partial-index arbiters work
+  (`docs/compatibility.md` § ON CONFLICT). **Loud** — a refusal where 18.7 answers. Reach:
+  an ORM or a hand-written upsert that names its constraint. No fixture: a faithful one is
+  red.
+
+- **343 · pglet reads no `WITH` nested in a read, so a data-modifying one is refused under
+  another code.** 18.7 allows a data-modifying statement in a `WITH` at the top level only
+  and refuses one nested in a derived table, an `EXISTS` or scalar subquery, or a CTE's
+  body with `0A000 WITH clause containing a data-modifying statement must be at the top
+  level`. pglet parses no `WITH` in a subquery: measured on `main` through the native
+  server, `SELECT * FROM (WITH w AS (INSERT INTO oc VALUES (5, 5) RETURNING id) SELECT id
+  FROM w) s`, `SELECT 1 WHERE EXISTS (WITH w AS (DELETE FROM oc RETURNING id) SELECT 1
+  FROM w)` and `WITH o AS (SELECT * FROM (WITH w AS (UPDATE oc SET v = 0 RETURNING id)
+  SELECT id FROM w) s) SELECT * FROM o` are `42601 syntax error: expected 'select', found
+  'with'`, and `SELECT (WITH w AS (INSERT … RETURNING id) SELECT id FROM w)` is `0A000 not
+  implemented: WITH / VALUES subquery not yet supported in the native parser` — the code
+  agreeing, the message not. Nothing is written on either engine. A read-only `WITH` in a
+  subquery is the same refusal where 18.7 answers (`docs/compatibility.md`'s subquery
+  row). **Loud** — another code. Reach: rare. No fixture: a faithful one is red.
+
+- **344 · A derived table types an enclosing column it projects as text.** Inside a
+  sub-plan, a derived table whose select list names an enclosing query's column bare
+  hands it on as `text`, so a typed comparison over it refuses. Measured on `main` through
+  the native server over `ct (a INT)` holding 1 and 2: `SELECT a FROM ct o WHERE EXISTS
+  (SELECT 1 FROM (SELECT o.a AS x) d WHERE d.x = 2)` is `42883 operator does not exist:
+  text = integer`, `… WHERE d.x > 1)` `42883 … text > integer`, and `SELECT (SELECT x FROM
+  (SELECT o.a AS x) d WHERE d.x = 2) FROM ct o` `42883`; 18.7 answers `2`, `2` and a `2`
+  beside a `NULL`, the column `integer`. Without the comparison inside the sub-plan it
+  answers as 18.7 does: `SELECT (SELECT x FROM (SELECT o.a AS x) d) = 2 FROM ct o` is `f`,
+  `t`, and the projection `o.a + 0 AS x` types the column. Row 30's residual is the
+  `42P01` where such a derived table reads the enclosing column below a `FROM`. **Loud** —
+  a refusal where 18.7 answers. Reach: rare. No fixture: a faithful one is red.
+
+- **345 · pglet counts no parameter of an unread `WITH` query.** A read-only CTE that the
+  statement never references is left out before the parameters are counted and inferred,
+  so a `$N` only it holds is not the statement's. 18.7 counts it, types it from the CTE,
+  and reads the bound value through that type, though the CTE is never run. Measured on
+  `main`: the native server, sent `WITH x AS (SELECT $1::int AS a) SELECT 1 AS v` with one
+  value, refuses the `Bind` with `08P01 bind message supplies 1 parameters, but prepared
+  statement "" requires 0`, where 18.7 is `22P02` bound `abc` and answers `1` bound `5`;
+  the read spelling `… SELECT a FROM x` agrees on both. The wasm binding, which decodes
+  an uninferred slot by its JS type, answers for a string, a number or a `Date`, and
+  refuses an object or an array with `cannot infer a pglet type for an untyped JS
+  parameter`: `WITH x AS (SELECT $1::jsonb AS a) SELECT 1` bound `{k: 1}`, `$1::int[]`
+  bound `[1, 2]`, and `$1::text` bound an object, where 18.7's `PREPARE` reports `{jsonb}`
+  and answers. A data-modifying CTE and a CTE the statement reads are counted and typed. A
+  consumer meets it by editing a statement so its main query stops reading a CTE that
+  still holds parameters. **Loud** — a refusal where 18.7 answers, and an unread value
+  18.7 would refuse is accepted. Reach: rare. No fixture: the harness binds with the OIDs
+  the server reports.
