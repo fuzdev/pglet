@@ -8,18 +8,22 @@
  * decisively (`wasm_compare.ts`, ~12–15 ms vs pglite's ~1.3–1.4 s); this proves
  * it — or doesn't — on a real consumer's suite.
  *
- * ## Method (no fuz_app edit for the bench's sake)
+ * ## Method (fuz_app's checkout runs as written)
  *
  * fuz_app's `--project db` runs every `*.db.test.ts` file; each DB backend is an
- * *additive* factory whose describe block is named `… (<driver>)` (pglite is
- * always on, the pglet/pg legs opt in via env). So a leg is isolated **by name**:
+ * *additive* factory whose describe block is named `… (<driver>)` (pglite and pglet-wasm
+ * are always on; the pglet-server and pg legs opt in via env). So a leg is isolated **by name**:
  * a separate `vitest` process per leg with `--testNamePattern '\(<driver>\)'`
  * runs only that driver's suites (identical bodies, full beforeAll/beforeEach/
  * afterAll lifecycle), on the **shared subset of files that bind all four legs**
- * (discovered below — the single-driver files are excluded so every leg does
- * identical work; that cuts *both* ways, since a pg-only file inflates the pg
- * leg alone — and a file mixing a single-driver suite into its four-leg ones is
- * refused before any leg runs). Wall-time is read from vitest's own Duration summary;
+ * (discovered below by `lib/exit_proof_discovery.ts` — the single-driver files are
+ * excluded so every leg does identical work; that cuts *both* ways, since a pg-only file
+ * inflates the pg leg alone). A four-leg file may bind Postgres-only suites beside its
+ * four-leg ones through fuz_app's `create_describe_postgres_only`, which tags them
+ * `postgres-only`: they are named `(pg)` too, so when discovery finds the helper every leg
+ * also passes `--tags-filter '!postgres-only'`, and the pg leg runs the four-leg suites
+ * alone. A file mixing any other single-driver suite into its four-leg ones is refused
+ * before any leg runs. Wall-time is read from vitest's own Duration summary;
  * the `tests` bucket (engine work, excluding the fixed transform/import overhead) is the sum of
  * the test files' run times, each file's `beforeAll`/`afterAll` hooks included — fuz_app's `db`
  * project runs its files one at a time in one worker (`fileParallelism: false`), so the sum is
@@ -58,8 +62,10 @@
  * Paths are found from this file, never the working directory.
  *
  * The children's environments are explicit: each vitest run gets `PATH`, `HOME`, its
- * leg's variables (the pg leg's include the `PG*` variables) and the report path, and nothing
- * else of this process's (`run_leg_once`); `psql` gets `PATH`, `HOME` and the `PG*` variables.
+ * leg's variables (the pg leg's include the `PG*` variables and `USER`) and the report path, and
+ * nothing else of this process's (`run_leg_once`); `psql` gets `PATH`, `HOME` and the `PG*`
+ * variables. The pg leg takes `USER` because node-postgres, unlike libpq, takes its default
+ * user name from it: without it a URL naming no user fails the leg though `psql` connected.
  *
  * The pg leg's named database holds no test state. fuz_app's pg leg treats
  * `FUZ_TEST_POSTGRES_URL` as an admin connection: `create_pg_factory` creates a database of its
@@ -82,6 +88,11 @@ import {
 	stats_percentile,
 	stats_std_dev,
 } from '@fuzdev/fuz_util/stats.ts';
+import {
+	classify_db_test,
+	POSTGRES_ONLY_TAG,
+	REFUSAL_HINT,
+} from './lib/exit_proof_discovery.ts';
 import {exit_proof_ratios} from './lib/exit_proof_ratios.ts';
 import {PGLITE, resolve_package_dir} from './lib/pglite_install.ts';
 import {git_commit, package_version, write_json} from './lib/results.ts';
@@ -98,6 +109,8 @@ const ENV = {
 	/** Passed to the vitest and psql children, which find their programs and config by them. */
 	PATH: process.env.PATH ?? '',
 	HOME: process.env.HOME ?? '',
+	/** The pg leg's only: node-postgres's default user name for a URL that names none. */
+	USER: process.env.USER,
 	/**
 	 * The `PG*` variables libpq and node-postgres read (a password, a service file), passed to
 	 * `psql` and the pg leg; this repo's own `PGLET_*` are not among them.
@@ -148,130 +161,9 @@ require_path(FUZ_APP_DIR, 'set PGLET_FUZ_APP_DIR to the fuz_app checkout');
 // left out needs no artifact.
 
 // --- discover the shared (all-four-legs) test files -----------------------
-// A `*.db.test.ts` file exercises all four legs iff its suites are bound to the
-// four-leg factory set: it imports the four-leg `describe_db` (or `db_factories`) from a
-// fixture module — `db_fixture.ts` or a sibling built by `create_db_fixture.ts`
-// (`cell_db_fixture.ts`, `fact_db_fixture.ts`). Discovered, not hardcoded, so it tracks
-// fuz_app as suites are added.
-//
-// Matching the *module name* alone is not enough. A file that imports only a single
-// **named** factory from a fixture module (`pg_factory`, `default_db_factory`) is
-// single-driver and excluded: the pg-only suites need connection-level concurrency
-// pglite cannot give, and admitting one would add tests to the pg leg alone.
-//
-// A four-leg file whose every `create_describe_db` is not passed the imported `db_factories`
-// is refused, before any leg runs, whichever legs are selected — "shared" is a claim about
-// the tree, not about one run's legs. `create_describe_db` names each suite
-// `<name> (<factory.name>)`, so a single factory passed to it yields suites only that
-// driver's leg's `-t '\(<driver>\)'` selects — `pg_factory` grows the pg leg,
-// `default_db_factory` (named `pglet-wasm`, as no leg here installs another default) or a
-// local `create_default_db_factory(…)` the pglet-wasm leg — and the legs no longer run the
-// same work.
-// Excluding the file would drop its four-leg suites from every leg, and admitting it is
-// unfair, so the fix is fuz_app's: the single-driver suite goes in its own file.
-//
-// The check is an allow-list over every *mention* of `create_describe_db` in a four-leg
-// file, comments and strings read as code: a mention is allowed only as a specifier
-// inside a braced `import` (not renamed away — `create_describe_db as …` is refused), or
-// as a call whose first argument is exactly the imported `db_factories`' local name.
-// Anything else is refused, naming the line — a mention in a comment, a type argument, an aliased import, a value reference or one passed
-// in an argument list, a factory set it cannot see through (a local alias of `db_factories`,
-// a `.filter(…)` of it) — loudly rather than guessed at; a comment mention is a trivial
-// rewording. A fixture-module import this read cannot parse (a namespace import, a `}`
-// inside the braces) beside a four-leg name is refused too, so a four-leg file is never
-// silently dropped as single-driver. A single factory that never
-// reaches `create_describe_db` (a `.create()` inside a plain `describe`) names no
-// `(<driver>)` suite, so no leg selects it and it is not refused. The `⚠ FAIRNESS` check
-// below is the backstop for what a static read of one file cannot see — a
-// `create_describe_db` reached through a helper module, a hand-written `(<driver>)` name.
-const FIXTURE_IMPORT = /import\s*\{([^}]*)\}\s*from\s*['"]([^'"]*db_fixture\.ts)['"]/g;
-/** A fixture module named anywhere, parsed by `FIXTURE_IMPORT` or not. */
-const FIXTURE_MODULE = /db_fixture\.ts['"]/g;
-/** Any module's braced import — where a `create_describe_db` specifier may stand. */
-const BRACED_IMPORT = /import\s*\{[^}]*\}\s*from\s*['"][^'"]*['"]/g;
-/** The four-leg bindings; a named single factory (`pg_factory`, …) is not one. */
-const FOUR_LEG_BINDINGS = ['describe_db', 'db_factories'];
-const FOUR_LEG_NAME = /\b(?:describe_db|db_factories)\b/;
-/**
- * Every mention of `create_describe_db`; group 1 is set where it stands as a specifier
- * (`,`/`}` follows) or a call with a bare identifier first argument, group 2 is that
- * argument.
- */
-const DESCRIBE_DB_MENTION = /\bcreate_describe_db\b(\s*[,}]|\s*\(\s*([\w$]+)\s*[,)])?/g;
-
-interface FixtureImport {
-	/** the exported name */
-	name: string;
-	/** the local binding (`name as local`) */
-	local: string;
-}
-
-const parse_fixture_imports = (text: string): FixtureImport[] => {
-	const out: FixtureImport[] = [];
-	for (const m of text.matchAll(FIXTURE_IMPORT)) {
-		for (const spec of m[1].split(',')) {
-			const [name, local] = spec
-				.trim()
-				.replace(/^type\s+/, '')
-				.split(/\s+as\s+/)
-				.map((s) => s.trim());
-			if (name) out.push({name, local: local ?? name});
-		}
-	}
-	return out;
-};
-
-/** The `[start, end)` spans of every match of `pattern` (a global regex) in `text`. */
-const match_spans = (text: string, pattern: RegExp): Array<[number, number]> =>
-	Array.from(text.matchAll(pattern), (m): [number, number] => [m.index, m.index + m[0].length]);
-
-const within = (spans: Array<[number, number]>, index: number): boolean =>
-	spans.some(([start, end]) => index >= start && index < end);
-
-type DbTestVerdict =
-	| {kind: 'shared'}
-	| {kind: 'single_driver'}
-	| {kind: 'refused'; offenses: string[]};
-
-/**
- * Classifies one `*.db.test.ts` file's text: shared by all four legs, single-driver
- * (excluded), or refused — a four-leg name beside a fixture import this read cannot parse,
- * or four-leg bindings beside a `create_describe_db` mention the allow-list does not admit.
- */
-const classify_db_test = (text: string): DbTestVerdict => {
-	const lines = text.split('\n');
-	const at = (index: number): string => {
-		const line = text.slice(0, index).split('\n').length;
-		return `line ${line}: \`${lines[line - 1].trim()}\``;
-	};
-	const offenses: string[] = [];
-	if (FOUR_LEG_NAME.test(text)) {
-		const parsed = match_spans(text, FIXTURE_IMPORT);
-		for (const m of text.matchAll(FIXTURE_MODULE)) {
-			if (within(parsed, m.index)) continue;
-			offenses.push(
-				`${at(m.index)} — a fixture import this read cannot parse, beside a four-leg name`,
-			);
-		}
-	}
-	const imports = parse_fixture_imports(text);
-	if (!imports.some((i) => FOUR_LEG_BINDINGS.includes(i.name))) {
-		return offenses.length ? {kind: 'refused', offenses} : {kind: 'single_driver'};
-	}
-	const factories = imports.find((i) => i.name === 'db_factories')?.local;
-	const braced_imports = match_spans(text, BRACED_IMPORT);
-	for (const m of text.matchAll(DESCRIBE_DB_MENTION)) {
-		if (m[1] !== undefined) {
-			if (m[2] === undefined ? within(braced_imports, m.index) : m[2] === factories) continue;
-		}
-		offenses.push(
-			`${at(m.index)} — a four-leg file binds its suites through \`describe_db\` /` +
-				` \`db_factories\` only`,
-		);
-	}
-	return offenses.length ? {kind: 'refused', offenses} : {kind: 'shared'};
-};
-
+// Which files bind all four legs, which are single-driver, and which are refused is
+// `lib/exit_proof_discovery.ts`'s `classify_db_test`, whose module doc has the rules; here
+// is the walk over fuz_app's tree.
 const walk_db_tests = (dir: string, out: string[] = []): string[] => {
 	for (const entry of readdirSync(dir, {withFileTypes: true})) {
 		const path = `${dir}/${entry.name}`;
@@ -282,20 +174,25 @@ const walk_db_tests = (dir: string, out: string[] = []): string[] => {
 };
 
 // Refuses (exit 1) when any file would make the legs run different tests — a four-leg
-// file that also binds a single-driver suite — or carries a fixture import it cannot
-// read, naming each — before any leg runs, whichever legs `PGLET_EXITPROOF_LEGS` selects
-// and whether or not `PGLET_EXITPROOF_PG_URL` is set, since the shared set is a claim about
-// fuz_app's tree, not about this run's legs.
-const discover_shared_files = (): string[] => {
+// file that also binds a single-driver suite other than through the Postgres-only helper —
+// or carries a fixture import it cannot read, naming each — before any leg runs, whichever
+// legs `PGLET_EXITPROOF_LEGS` selects and whether or not `PGLET_EXITPROOF_PG_URL` is set,
+// since the shared set is a claim about fuz_app's tree, not about this run's legs. Returns
+// the shared files and whether any of them binds Postgres-only suites through the helper,
+// which decides whether the legs pass `--tags-filter '!postgres-only'`.
+const discover_shared_files = (): {files: string[]; postgres_only: boolean} => {
 	const root = `${FUZ_APP_DIR}/src/test`;
 	const all = walk_db_tests(root).sort();
 	const shared: string[] = [];
+	let postgres_only = false;
 	const refused: string[] = [];
 	for (const abs of all) {
 		const rel = abs.slice(FUZ_APP_DIR.length + 1); // relative to fuz_app cwd
 		const verdict = classify_db_test(readFileSync(abs, 'utf8'));
-		if (verdict.kind === 'shared') shared.push(rel);
-		else if (verdict.kind === 'refused') {
+		if (verdict.kind === 'shared') {
+			shared.push(rel);
+			if (verdict.postgres_only) postgres_only = true;
+		} else if (verdict.kind === 'refused') {
 			refused.push(`  ${rel}\n${verdict.offenses.map((o) => `    ${o}`).join('\n')}`);
 		}
 	}
@@ -304,16 +201,23 @@ const discover_shared_files = (): string[] => {
 			`error: fuz_app file(s) the shared-set discovery refuses — each would make the legs run` +
 				` different tests, or its fixture import cannot be read:\n` +
 				refused.join('\n') +
-				`\n  hint: split a single-driver suite into its own *.db.test.ts file; write a fixture` +
-					` import as \`import {…} from '…db_fixture.ts'\``,
+				`\n  ${REFUSAL_HINT}`,
 		);
 		process.exit(1);
 	}
-	return shared;
+	return {files: shared, postgres_only};
 };
 
 // Discovered now, ahead of the artifact checks and every leg, so a refusal costs nothing.
-const shared_files = discover_shared_files();
+const discovery = discover_shared_files();
+const shared_files = discovery.files;
+/**
+ * Every leg's `--tags-filter`, beside its `-t`: the Postgres-only suites a shared file binds
+ * through the helper are named `(pg)` too, and only their tag tells them apart. Passed only
+ * when discovery found the helper — an older fuz_app declares no such tag, and vitest throws
+ * on a filter naming an undeclared one.
+ */
+const TAGS_FILTER_ARGS = discovery.postgres_only ? ['--tags-filter', `!${POSTGRES_ONLY_TAG}`] : [];
 
 // --- legs -----------------------------------------------------------------
 interface Leg {
@@ -363,7 +267,13 @@ const legs: Leg[] = [
 		name: 'pg',
 		tier: 'L2',
 		driver: 'pg',
-		env: PG_URL ? {...ENV.PG, FUZ_TEST_POSTGRES_URL: PG_URL} : {},
+		env: PG_URL
+			? {
+					...ENV.PG,
+					...(ENV.USER === undefined ? {} : {USER: ENV.USER}),
+					FUZ_TEST_POSTGRES_URL: PG_URL,
+				}
+			: {},
 		skip: PG_URL ? undefined : 'PGLET_EXITPROOF_PG_URL not set',
 	},
 ];
@@ -551,6 +461,7 @@ const run_leg_once = async (leg: Leg, files: string[]): Promise<{r: RunResult; o
 			...files,
 			'-t',
 			`\\(${leg.driver}\\)`,
+			...TAGS_FILTER_ARGS,
 		],
 		{cwd: FUZ_APP_DIR, env: {...base, ...leg.env, PGLET_EXITPROOF_FILE_TIMES: report_path}},
 	);
@@ -605,6 +516,7 @@ const skipped_legs = legs.filter((l) => l.skip);
 console.log(`\npglet exit proof — fuz_app \`db\` suite wall-time, pglet (both legs) vs pglite`);
 console.log(
 	`\nshared files (all four legs bind these): ${shared_files.length}` +
+		(TAGS_FILTER_ARGS.length ? `  ·  --tags-filter '!${POSTGRES_ONLY_TAG}'` : '') +
 		`  ·  reps=${REPS} (+${WARMUP} warmup)  ·  legs: ${active_legs.map((l) => l.name).join(', ')}` +
 		(skipped_legs.length ? `  ·  skipped: ${skipped_legs.map((l) => `${l.name} (${l.skip})`).join(', ')}` : ''),
 );
@@ -738,7 +650,7 @@ if (counts.size > 1) {
 			` — the comparison is only valid on an identical test set, so each ratio over two of them is` +
 			` recorded null and this run is FATAL (exit 1 below).` +
 			`\n  A leg running extra tests is a single-driver suite discovery did not catch reaching the` +
-			`\n  shared set (see \`classify_db_test\`); fix that rather than the ratio.`,
+			`\n  shared set (see \`lib/exit_proof_discovery.ts\`); fix that rather than the ratio.`,
 	);
 }
 if (any_failed) {
