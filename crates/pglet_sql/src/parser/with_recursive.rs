@@ -264,6 +264,7 @@ impl<'a> Parser<'a> {
     fn parse_with_item(&mut self, item: &ScannedItem<'a>) -> Result<()> {
         self.ts.restore(item.body.clone());
         let mark = (self.touched_tables.len(), self.scanned_ctes.len());
+        let params_before = self.params_seen;
         if item.shape.reads(&item.name) && !item.shape.modifying {
             self.parse_recursive_cte_body(item.name.clone(), &item.col_aliases)?;
         } else {
@@ -274,6 +275,7 @@ impl<'a> Parser<'a> {
             self.register_cte(item.name.clone(), plan, item.col_aliases.clone())?;
         }
         self.record_cte_tables(item.name.clone(), mark);
+        self.record_cte_params(&item.name, params_before);
         for _ in 0..=item.wraps {
             self.ts.expect(&TokenKind::RParen)?;
         }
@@ -291,6 +293,8 @@ impl<'a> Parser<'a> {
     ) -> Option<Error> {
         self.pending_ctes.clear();
         self.ctes.clear();
+        self.param_ctes.clear();
+        self.referenced_ctes.clear();
         self.next_cte_rank = 0;
         self.materialized_ctes.clear();
         self.with_clause_arity_verdict = None;

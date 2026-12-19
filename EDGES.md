@@ -334,10 +334,10 @@ inside a table.
 | 54 | the two walks' unknown-operand fallbacks splitting at the **arithmetic** seam (a `text` left operand, a `float4`, `^` over a `numeric`); the multi-operand seam (`COALESCE`/`CASE`/`ARRAY[…]`, the variadics) is closed | the simple-query `RowDescription` and `Describe` disagree — `23`/`20` against `25`, `701` against `700`, `1700` against `701` | `42883` for the `text`-left member; `700` and `1700`, on both legs, for the other two | silent — over the wire the value is NULL on every arithmetic spelling, so only the OID differs; in the embed a bound number gives the operator a value (the bullet) | — no fixture can hold the arithmetic members; `executor::walker_pins` pins all three with their controls. The multi-operand seam is closed by `select/{coalesce,case,variadic,array}_untyped_first_*` | The arithmetic unknown-operand fallback splits three ways |
 | ~~55~~ | **closed** — `unnest(<a non-array>)` in a **query** position — a projection, `RETURNING`, `ORDER BY`, a `WHERE`, an `UPDATE … SET` right-hand side, a set-op arm, a CTE, an untaken `CASE`/`COALESCE` branch | **closed** — `42883 function unnest(<type>) does not exist`, at plan time, arriving at `Parse` as 18.6's does; the residual (`unnest(tx \|\| 'a')`) answers `(0 rows)` | `42883 function unnest(<type>) does not exist`, in parse analysis, at `Parse` | closed class, one silent residual — an argument the gate's reader cannot type is `(0 rows)` until evaluation reaches the leaf, then `0A000` — and the bullet's loud ones: arity, and the DDL positions' `0A000` against `42883` | nine fixtures — `select/unnest_projection_non_array_*_loud.sql`, `select/unnest_non_array_*_loud.sql` and the two precedence ones; `executor::walker_pins`'s cell F pins the residual's arms | A query-position `unnest` of a non-array was the same seam under a different arm |
 | ~~57~~ | **closed** — a `$N` whose type parse analysis cannot determine — `WHERE $1 IS NULL`, `count($1)`, `($1 IS NULL OR c = $1)` | `42P18` / `42P08` before any value is bound, at `Parse` on the native server | `42P18 could not determine data type of parameter $1`; `42P08` where a later occurrence types it | closed — the shapes still accepted or newly refused are row 276 | `params/undetermined_param_*`; `undetermined_param.rs`, the server's `Parse` test, the wasm and npm suites | cannot determine a parameter's type |
-| 276 | a null test (or `"any"` argument) ahead of the occurrence typing its parameter, where the plan cannot time them — a B-tree-lifted conjunct, a set operation's side, an `INSERT` row's or `SET` list's bare entry; a parameter typed only in an unread `WITH` or by an unmodelled OID; the refusal's rank | accepted; `42P18` where the typing is unseen; the refusal ahead of an error raised at execution | `42P08`; answers where the typing is unseen; the other error | **silent** — accepted where 18.6 refuses, the index members on the accelerated build only; **loud** where the typing is unseen (refused where 18.6 answers) and for the rank members (another SQLSTATE) | — no fixture: pglet answers where 18.6 errors, and `@profile-lock` cannot hold a profile-divergent member | The order of two occurrences is not always kept |
+| 276 | a null test (or `"any"` argument) ahead of the occurrence typing its parameter, where the plan cannot time them — a B-tree-lifted conjunct, a set operation's side, an `INSERT` row's or `SET` list's bare entry; a parameter typed only by an unmodelled OID; the refusal's rank | accepted; `42P18` where the typing is unseen; the refusal ahead of an error raised at execution | `42P08`; answers where the typing is unseen; the other error | **silent** — accepted where 18.6 refuses, the index members on the accelerated build only; **loud** where the typing is unseen (refused where 18.6 answers) and for the rank members (another SQLSTATE) | — no fixture: pglet answers where 18.6 errors, and `@profile-lock` cannot hold a profile-divergent member | The order of two occurrences is not always kept |
 | 183 | a `$N` whose type 18.6 takes from the other operand of `IN (…)`, `= ANY (ARRAY[…])`, `IN (SELECT …)` or `AT TIME ZONE`, or from an `IS TRUE` test — `SELECT $1 IN (1, 2)` | `ParameterDescription` OID `0`; a text `Bind` of `1` then answers `42883 text = integer` (`0A000` for `AT TIME ZONE`) | the other side's type (`23`, `20`, `1184`, `16`), and the answer | silent in the report, loud on the value path where the list is typed | — none | takes its type from the other operand |
 | 341 | a `$N` operand of an arithmetic operator, sent untyped — `$1 * 0`, `$1 + 1`, `a + $1`, `(SELECT …) + $1`, `(SELECT $1 + 1)` — in a select list, `WHERE`, `SET` or `VALUES` | no type inferred: `ParameterDescription` OID `0`; a text bind (the native server, a JS string through the wasm binding) is `42804 operator * requires numeric operands` | the other operand's type (`integer` for each spelling), and the answer | loud on the value path; silent in the report; a JS number through the wasm binding answers (row 288) | — none; the harness binds with the OIDs the server reports | infers no type across an arithmetic operator |
-| 345 | a `$N` only a read-only `WITH` query the statement never reads holds — `WITH x AS (SELECT $1::jsonb AS a) SELECT 1` | not counted: the native server's statement takes no parameter (`08P01 bind message supplies 1 parameters, but prepared statement "" requires 0`); the wasm binding decodes it by its JS type, refusing an object or array | counted and typed from the CTE (`{jsonb}`), the value read through that type (`22P02` for `abc` as `int`), and the answer | loud — a refusal where 18.7 answers; an answer where it refuses a bad value | — none; the harness binds with the OIDs the server reports | counts no parameter of an unread `WITH` query |
+| ~~345~~ | **closed** — a `$N` only a read-only `WITH` query the statement never reads holds — `WITH x AS (SELECT $1::jsonb AS a) SELECT 1` | was not counted (native `08P01` at `Bind`; the wasm binding refusing an object or array); now counted and typed from the query | counted and typed from the CTE (`{jsonb}`), the value read through that type | closed | `params/unread_cte_param_*`; `pglet_wasm_test.ts`'s unread-`WITH` test | counted no parameter of an unread `WITH` query |
 | 184 | an operator 18.6 resolves and pglet implements nothing for — `1 & 1`, `5 # 3`, `1 \| 2`, `jsonb #- '{a}'`, `jsonb @? '$.a'`, `@@`, prefix `~ 5`, `<->`, and `U&"x"`, whose `&` is now an operator rather than a name | `42883 operator does not exist: <left> <op> <right>`, at the statement's analysis | the operator's answer (`1`, `6`, `3`, `{}`, `t`, `t`, `-6`, `1.41…`) — and for `U&"x"` the identifier `x` | loud — an error where 18.6 answers | `operators/generic_operator_*.sql` (the refusal, its message, the prefix form and the trailing-sign rules) | operator pglet implements nothing for |
 | ~~58~~ | **closed** — a `sum`/`min`/`max` whose argument the executor walk types `text`, over a FROM whose relations are **all zero-column**, and any aggregate over the column such a projection emits | **closed** — the simple leg declared `701` over a `text` value against `Describe`'s `25`, and an enclosing aggregate's gate read that guess, so `sum`/`avg` answered one NULL row | `25` on both legs; `42883 function sum(text) does not exist` for the enclosing aggregate | closed — the residual is not this arm's: `sum(NULL)`/`avg(NULL)` answer a NULL row against 18.6's `42725`; `sum('abc')` is `42883` | `select/zero_column_relation_aggregate_declared_types.sql` + `select/zero_column_relation_sum_over_text_loud.sql`, and `executor::walker_pins`'s merged cell C | A zero-column relation reached an arm recorded dead |
 | ~~59~~ | **closed** — `SELECT *` over a **zero-column relation** | the simple leg sent **no `RowDescription` and no `DataRow`s** under command tag `SELECT 2`; the extended leg answered `NoData` and then two zero-column `DataRow`s | an empty `RowDescription` (`fields=0`) plus two zero-column `DataRow`s, on **both** legs | closed — and with it the aborted-block `Describe` gate (`resultDesc != NULL`); the residual is rows 63 and 64, neither this rule's | `select/zero_column_relation_star.sql`, its **text** leg only, plus three raw-frame tests in `crates/pglet_server`'s `handlers::tests` the harness cannot reach | Closed: the zero-column result set is not described |
@@ -6263,7 +6263,6 @@ inside a table.
   | `SELECT $1 UNION SELECT $1 IS NULL` | answers | `42P08` |
   | `SELECT * FROM (VALUES ($1, $1 IS NULL)) v` | answers | `42P08` |
   | `SELECT $1 AS p ORDER BY ($1 IS NULL)` | answers | `42P08` |
-  | `WITH c AS (SELECT 1 FROM e WHERE v = $1) SELECT $1 IS NULL` | `42P18` | answers, `$1` is `text` |
   | `SELECT $1 IS NULL`, `Parse` declaring `$1` as `point` (OID `600`) | `42P18` | answers, `$1` is `point` |
 
   The index members are one mechanism: B-tree index selection lifts the comparison out of
@@ -6333,21 +6332,15 @@ inside a table.
   `t2 (k, n)`; `kv (n, k)` and `t2 (n, k)`) by `param_types.rs`'s
   `an_insert_row_is_timed_in_its_written_order`.
 
-  The first `WITH` member is the other direction and **loud**: a `WITH` query no reference in
-  the plan reaches is not in the plan, so its occurrences are not walked — a parameter
-  written only there is already `08P01` at `Bind` (the count is short) — and here the
-  body's null test finds nothing that typed the parameter. A `WITH` query read through
-  another unread one (`…, d AS (SELECT * FROM c) SELECT $1 IS NULL`) is the same, and so
-  is a `DELETE`, an `UPDATE` or an `INSERT` body (`WITH x AS (SELECT id FROM users WHERE
-  name = $1) DELETE FROM kv WHERE $1 IS NOT NULL` is `42P18` here and deletes there), and
-  a second, read `WITH` query holding the null test (`…, y AS (SELECT id FROM users WHERE
-  $1 IS NULL) SELECT * FROM y`). A data-modifying `WITH` query is in the plan whether
-  read or not, and is walked: `WITH x AS (UPDATE users SET age = 1 WHERE name = $1
-  RETURNING id) SELECT $1 IS NULL` answers on both engines. The unread query can hold
-  the null test instead, and that member is **silent**: `WITH y AS (SELECT id FROM users
-  WHERE $1 IS NULL), x AS (SELECT id FROM users WHERE name = $1) SELECT * FROM x` answers
-  here and is `42P08` on 18.6. The
-  declared-`point` member is loud too and the native server's alone: a declared OID this
+  **Closed: a parameter typed only in an unread `WITH` query** (row 345). Such a query
+  was in no plan, so its occurrences were not walked and the body's null test found
+  nothing that typed the parameter: `WITH c AS (SELECT 1 FROM e WHERE v = $1) SELECT $1
+  IS NULL` was `42P18` where 18.6 answers, as were the spellings through another unread
+  query, under a `DELETE`, `UPDATE` or `INSERT` body, and with a second, read query holding
+  the null test; and `WITH y AS (SELECT id FROM users WHERE $1 IS NULL), x AS (SELECT id
+  FROM users WHERE name = $1) SELECT * FROM x` answered where 18.6 is `42P08`. The unread
+  query is now walked at its rank, and each answers as 18.6 does (measured on 18.7). The
+  declared-`point` member is loud and the native server's alone: a declared OID this
   engine does not model reaches it as "infer this one" (`docs/param_binding.md`
   § Deferred / known gaps), so the declaration that types the parameter on 18.6 is gone
   before the walk; before row 57's close `Parse` completed and described the parameter
@@ -23151,20 +23144,32 @@ inside a table.
   `42P01` where such a derived table reads the enclosing column below a `FROM`. **Loud** —
   a refusal where 18.7 answers. Reach: rare. No fixture: a faithful one is red.
 
-- **345 · pglet counts no parameter of an unread `WITH` query.** A read-only CTE that the
-  statement never references is left out before the parameters are counted and inferred,
-  so a `$N` only it holds is not the statement's. 18.7 counts it, types it from the CTE,
-  and reads the bound value through that type, though the CTE is never run. Measured on
-  `main`: the native server, sent `WITH x AS (SELECT $1::int AS a) SELECT 1 AS v` with one
-  value, refuses the `Bind` with `08P01 bind message supplies 1 parameters, but prepared
-  statement "" requires 0`, where 18.7 is `22P02` bound `abc` and answers `1` bound `5`;
-  the read spelling `… SELECT a FROM x` agrees on both. The wasm binding, which decodes
-  an uninferred slot by its JS type, answers for a string, a number or a `Date`, and
-  refuses an object or an array with `cannot infer a pglet type for an untyped JS
-  parameter`: `WITH x AS (SELECT $1::jsonb AS a) SELECT 1` bound `{k: 1}`, `$1::int[]`
-  bound `[1, 2]`, and `$1::text` bound an object, where 18.7's `PREPARE` reports `{jsonb}`
-  and answers. A data-modifying CTE and a CTE the statement reads are counted and typed. A
-  consumer meets it by editing a statement so its main query stops reading a CTE that
-  still holds parameters. **Loud** — a refusal where 18.7 answers, and an unread value
-  18.7 would refuse is accepted. Reach: rare. No fixture: the harness binds with the OIDs
-  the server reports.
+- **~~345~~ · Closed — pglet counted no parameter of an unread `WITH` query.** A read-only
+  CTE inlines where a reference names it, so one the statement never references was in no
+  plan, and a `$N` only it held was neither counted nor typed. 18.7 analyses every `WITH`
+  query whether or not it is read (`transformWithClause`), so it counts the parameter,
+  types it from the CTE, and reads the bound value through that type, though the CTE never
+  runs. Measured before the repair: the native server, sent `WITH x AS (SELECT $1::int AS
+  a) SELECT 1 AS v` with one value, refused the `Bind` with `08P01 bind message supplies 1
+  parameters, but prepared statement "" requires 0` where 18.7 is `22P02` bound `abc` and
+  answers `1` bound `5`; the wasm binding, decoding the uninferred slot by its JS type,
+  refused an object or an array with `cannot infer a pglet type for an untyped JS
+  parameter` (`$1::jsonb` bound `{k: 1}`, `$1::int[]` bound `[1, 2]`).
+
+  **What closed it.** The parser counts the `$N` each `WITH` query's body reads (an
+  inlined reference to a CTE holding one counting as one more) and the references the
+  statement makes. A read-only query no reference names and whose body holds a `$N` is
+  kept as a `CteBody::Unread` entry of the statement's `Plan::With`, which the executor
+  skips and the parameter inference walks at the query's rank, ahead of the statement's
+  own clauses, as 18.7 analyses it. One with no `$N` is left out, so its statement's plan
+  is unchanged. Measured on the native server against 18.7, each alike: `$1::int` bound
+  `abc` (`22P02`) and `5`; `$1::jsonb` bound valid and invalid JSON; `$2::int` in the
+  query beside the body's `$1::text`; `$1::int` there typing the body's `$1::text` (the
+  query is analysed first, `{integer}`); a query read only by another unread one;
+  `LIMIT $1` there (`bigint`); `SELECT 1 WHERE $1 IS NULL` there (`42P18`); `WITH
+  RECURSIVE` over a non-recursive query; an `INSERT` body. Row 276's unread-`WITH`
+  members, which were this gap seen from the null test, answer as 18.7 does with it.
+  Fixtures: `params/unread_cte_param_typed_from_its_cast`, `…_jsonb`,
+  `…_beside_body_param`, `…_typed_ahead_of_body`, `…_through_unread_reader`, `…_limit`,
+  `…_null_test_refused`; the wasm suite's unread-`WITH` test holds the object, array and
+  `22P02` members.

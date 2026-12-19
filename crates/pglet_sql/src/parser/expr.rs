@@ -1167,6 +1167,7 @@ impl Parser<'_> {
             }
             TokenKind::Param(n) => {
                 self.ts.bump()?;
+                self.params_seen += 1;
                 let parameter = Expr::Parameter { index: n as usize };
                 // A type the client declared at `Parse` is the parameter's type for
                 // the whole analysis — see `parse_single_with_param_types`.

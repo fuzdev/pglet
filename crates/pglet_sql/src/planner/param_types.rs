@@ -2043,10 +2043,10 @@ impl Inference {
     /// sequence of this walk: it orders two references to one CTE, which walk the same
     /// query, so whichever comes first answers for both.
     ///
-    /// A `WITH` query this never walks is one no reference in the plan reaches: one the
-    /// statement does not reference, or reads only from a CTE it does not reference
-    /// (`EDGES.md` row 241) — so a parameter typed only there is left untyped for the
-    /// statement that is walked (row 276).
+    /// A read-only `WITH` query no reference names is walked too, as the
+    /// [`CteBody::Unread`](crate::planner::CteBody::Unread) entry the parser holds for it
+    /// when its body holds a `$N`, so a parameter only it holds is counted and typed as
+    /// 18.7 types it (`EDGES.md` row 345).
     fn walk_with_query(&mut self, rank: u32, plan: &Plan, schema: &Schema, table: Option<&str>) {
         let outer = std::mem::replace(
             &mut self.position,

@@ -2436,13 +2436,23 @@ pub enum CteBody {
         /// `true` for `UNION ALL` (keep every row); `false` for `UNION` (dedup).
         all: bool,
     },
+    /// A read-only CTE no reference in the statement names, held only because its body
+    /// holds a `$N`: never run, and present so that parse analysis — the parameter
+    /// inference, which counts and types each `$N` — reaches the body, as 18.7's
+    /// `transformWithClause` analyses every `WITH` query whether or not it is read
+    /// (`Parser::hold_unread_ctes`).
+    Unread {
+        /// The CTE body's plan.
+        plan: Box<Plan>,
+    },
 }
 
 impl CtePlan {
-    /// The sub-plans this entry runs — the DML, or the two recursive terms.
+    /// The sub-plans this entry holds — the DML, the two recursive terms, or an unread
+    /// body, which is held and never run.
     pub fn plans(&self) -> impl Iterator<Item = &Plan> {
         let (first, second) = match &self.body {
-            CteBody::Modifying { plan, .. } => (plan.as_ref(), None),
+            CteBody::Modifying { plan, .. } | CteBody::Unread { plan } => (plan.as_ref(), None),
             CteBody::Recursive {
                 non_recursive,
                 recursive,
@@ -2455,7 +2465,7 @@ impl CtePlan {
     /// [`Self::plans`], mutably.
     pub fn plans_mut(&mut self) -> impl Iterator<Item = &mut Plan> {
         let (first, second) = match &mut self.body {
-            CteBody::Modifying { plan, .. } => (plan.as_mut(), None),
+            CteBody::Modifying { plan, .. } | CteBody::Unread { plan } => (plan.as_mut(), None),
             CteBody::Recursive {
                 non_recursive,
                 recursive,

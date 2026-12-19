@@ -856,6 +856,7 @@ impl Parser<'_> {
             TokenKind::Param(n) => {
                 let index = *n as usize;
                 self.ts.bump()?;
+                self.params_seen += 1;
                 Ok(Some(LimitCount::Param(index)))
             }
             // `ALL`/`NULL` → no bound (Postgres treats both as unbounded).
@@ -1164,6 +1165,12 @@ impl Parser<'_> {
                 matches!(cte.plan, Plan::CteScan { .. }) || cte.plan.mutates_storage();
             let table_name = parts[0].clone();
             let effective_alias = alias.unwrap_or(table_name);
+            self.referenced_ctes.insert(parts[0].clone());
+            // An inlined body's parameters are this level's too, for the CTE whose body
+            // holds this reference ([`Parser::record_cte_params`]).
+            if !use_cte_scan && self.param_ctes.contains(&parts[0]) {
+                self.params_seen += 1;
+            }
             if use_cte_scan {
                 self.scanned_ctes.push(parts[0].clone());
             }
@@ -1754,12 +1761,14 @@ impl Parser<'_> {
             }
             p.ts.expect(&TokenKind::LParen)?;
             let mark = (p.touched_tables.len(), p.scanned_ctes.len());
+            let params_before = p.params_seen;
             if recursive {
                 p.parse_recursive_cte_body(name.clone(), &col_aliases)?;
             } else {
                 let cte_plan = p.parse_cte_body()?;
                 p.register_cte(name.clone(), cte_plan, col_aliases)?;
             }
+            p.record_cte_params(&name, params_before);
             p.record_cte_tables(name, mark);
             p.ts.expect(&TokenKind::RParen)?;
             Ok(())
@@ -1788,6 +1797,14 @@ impl Parser<'_> {
         let scans = self.scanned_ctes[mark.1..].to_vec();
         self.cte_scans.insert(name.clone(), scans);
         self.cte_tables.insert(name, tables);
+    }
+
+    /// Record CTE `name` in [`Parser::param_ctes`] when its body read a `$N` since
+    /// `params_before` — its own, or one a CTE it inlines holds.
+    pub(super) fn record_cte_params(&mut self, name: &str, params_before: usize) {
+        if self.params_seen > params_before {
+            self.param_ctes.insert(name.to_string());
+        }
     }
 
     /// Register an **ordinary** (non-placeholder) CTE under `name`: check its

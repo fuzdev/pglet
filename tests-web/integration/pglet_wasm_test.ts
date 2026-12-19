@@ -95,6 +95,30 @@ test("wasm queryParams - typed binding (text/array/jsonb/uuid/null)", () => {
   assert_equal(nulls.rows.map((r: { name: string }) => r.name), ["bob"]);
 });
 
+test("wasm queryParams - a parameter only an unread WITH query holds is typed from it", () => {
+  // 18.7 analyses every `WITH` query, read or not, so `$1` here is the cast's type:
+  // a JS object binds as `jsonb` and an array as `int[]`, and `abc` bound to an `int` is
+  // `22P02`, though the query never runs (`EDGES.md` row 345).
+  const db = new mod.PgletBtree();
+  const code = (run: () => unknown): string | undefined => {
+    try {
+      run();
+    } catch (e) {
+      return (e as { code?: string }).code;
+    }
+  };
+  const v = (sql: string, params: unknown[]) =>
+    db.queryParams(sql, params).rows.map((r: { v: number }) => r.v);
+  assert_equal(v(`WITH x AS (SELECT $1::jsonb AS a) SELECT 1 AS v`, [{ k: 1 }]), [1]);
+  assert_equal(v(`WITH x AS (SELECT $1::int[] AS a) SELECT 1 AS v`, [[1, 2]]), [1]);
+  assert_equal(
+    v(`WITH x AS (SELECT $1::jsonb AS a), y AS (SELECT a FROM x) SELECT 1 AS v`, [{ k: 1 }]),
+    [1],
+  );
+  assert_equal(code(() => db.queryParams(`WITH x AS (SELECT $1::int AS a) SELECT 1 AS v`, ["abc"])), "22P02");
+  assert_equal(v(`WITH x AS (SELECT $1::int AS a) SELECT 1 AS v`, ["5"]), [1]);
+});
+
 test("wasm queryParams - a jsonb and an array key hold, probe and order by the bound value", () => {
   // The ordinary idioms over a container key, through the bound-parameter door: a
   // `text[] UNIQUE`, a `jsonb` primary key, `ON CONFLICT` on each, and the composite

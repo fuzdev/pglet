@@ -37,7 +37,7 @@ mod operator_loop_arms;
 /// 18.6 cooks a default — which is why the enum is shared rather than local.
 pub use ddl::PersistedExprContext;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::catalog::Schema;
 use crate::lexer::{Keyword, Lexer, PgClass, TokenKind};
@@ -409,6 +409,15 @@ struct Parser<'a> {
     /// a read-only CTE adds to [`Self::touched_tables`], since the reference reads them
     /// where it runs.
     cte_tables: HashMap<String, Vec<String>>,
+    /// How many `$N` the statement has read so far, an inlined reference to a CTE in
+    /// [`Self::param_ctes`] counted as one more — so a CTE body's count is the
+    /// difference across its parse, the parameters of the CTEs it reads included.
+    params_seen: usize,
+    /// The `WITH` queries whose bodies hold a `$N`, their own or a CTE's they read.
+    param_ctes: HashSet<String>,
+    /// The `WITH` queries some reference in the statement names — the body's, or another
+    /// CTE's, whether or not that one is read.
+    referenced_ctes: HashSet<String>,
     /// How many **expression** subqueries enclose the query currently being parsed —
     /// the `(SELECT …)`, `EXISTS (…)` and `IN (SELECT …)` forms, and only those.
     ///
@@ -672,6 +681,9 @@ impl<'a> Parser<'a> {
             scanned_ctes: Vec::new(),
             cte_tables: HashMap::new(),
             cte_scans: HashMap::new(),
+            params_seen: 0,
+            param_ctes: HashSet::new(),
+            referenced_ctes: HashSet::new(),
             expr_subquery_depth: 0,
             from_item_enclosing_depth: 0,
             b_expr: false,
@@ -1549,10 +1561,13 @@ impl Parser<'_> {
         if self.ts.at_kw(Keyword::With) {
             self.parse_with_clause()?;
             let mark = (self.touched_tables.len(), self.scanned_ctes.len());
-            let result = self
-                .parse_with_statement_body()
-                .and_then(|body| self.wrap_with_ctes(body, mark));
+            let result = self.parse_with_statement_body().and_then(|body| {
+                self.hold_unread_ctes()?;
+                self.wrap_with_ctes(body, mark)
+            });
             self.ctes.clear();
+            self.param_ctes.clear();
+            self.referenced_ctes.clear();
             self.next_cte_rank = 0;
             self.cte_tables.clear();
             self.cte_scans.clear();
@@ -1574,6 +1589,40 @@ impl Parser<'_> {
             return result;
         }
         self.parse_statement_body()
+    }
+
+    /// Hold each read-only `WITH` query no reference names and whose body holds a `$N`,
+    /// as a [`CteBody::Unread`](crate::planner::CteBody::Unread) entry the executor
+    /// never runs.
+    ///
+    /// A read-only CTE inlines where it is referenced, so one never referenced is in no
+    /// plan, and a parameter only it holds was neither counted nor typed. 18.7 analyses
+    /// every `WITH` query whether or not it is read (`transformWithClause`), so
+    /// `WITH x AS (SELECT $1::int AS a) SELECT 1` takes one `integer` parameter there and
+    /// a bound `abc` is `22P02`; the entry puts the body where the parameter inference
+    /// reaches it, at the CTE's rank. One without a parameter changes no answer, and is
+    /// left out so the statement's plan stays its body.
+    fn hold_unread_ctes(&mut self) -> Result<()> {
+        // In rank order, by a scan per rank: a sort here costs the wasm build more.
+        for rank in 0..self.next_cte_rank {
+            let Some((name, entry)) = self.ctes.iter().find(|(name, entry)| {
+                entry.rank == rank
+                    && self.param_ctes.contains(*name)
+                    && !self.referenced_ctes.contains(*name)
+                    && !matches!(entry.plan, Plan::CteScan { .. })
+                    && !entry.plan.mutates_storage()
+            }) else {
+                continue;
+            };
+            self.materialized_ctes.push(crate::planner::CtePlan {
+                name: name.clone(),
+                rank: entry.rank,
+                body: crate::planner::CteBody::Unread {
+                    plan: Box::new(crate::depth::clone_plan(&entry.plan)?),
+                },
+            });
+        }
+        Ok(())
     }
 
     /// Wrap a parsed statement body in the [`Plan::With`] that materializes its `WITH`
@@ -1643,7 +1692,7 @@ impl Parser<'_> {
         if self.with_recursive {
             let mut writers = ctes.iter().filter_map(|c| match &c.body {
                 CteBody::Modifying { plan, .. } => Some(plan),
-                CteBody::Recursive { .. } => None,
+                CteBody::Recursive { .. } | CteBody::Unread { .. } => None,
             });
             let written = writers
                 .next()

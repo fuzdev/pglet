@@ -514,6 +514,9 @@ pub fn execute_with_storage<S: Storage>(
                         env,
                         &mut materialized,
                     )?,
+                    // Held for parse analysis only; no reference reads it, and 18.7 does
+                    // not run it either.
+                    CteBody::Unread { .. } => continue,
                 };
                 materialized.push(relation);
             }
