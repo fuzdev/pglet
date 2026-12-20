@@ -1,12 +1,12 @@
 {
 	"schema": "pglite_size_comparison",
-	"note": "Written by benches/size_compare.ts (`deno task bench:size-compare:update`, a step of `cargo xtask measure`). pglet: the wasm the npm package ships (crates/pglet_wasm/pkg-npm/pglet_wasm_bg.wasm, `deno task build:npm`) — the file a consumer downloads, the size_baseline.json build up to embedded metadata. pglite: pglite.wasm + pglite.data + initdb.wasm from benches/node_modules/@electric-sql/pglite/dist at the version benches/package-lock.json pins. gzip is `gzip -c` at its default level, as size.ts measures. Compares the runtime payload a browser/Node consumer downloads; JS glue is excluded from both sides.",
-	"timestamp": "2026-10-11T15:05:10.919Z",
-	"git_commit": "f617241",
+	"note": "Written by benches/size_compare.ts (`npm run bench:size-compare:update`, a step of `cargo xtask measure`). pglet: the wasm the npm package ships (crates/pglet_wasm/pkg-npm/pglet_wasm_bg.wasm, `npm run build:npm`) — the file a consumer downloads, the size_baseline.json build up to embedded metadata. pglite: pglite.wasm + pglite.data + initdb.wasm from benches/node_modules/@electric-sql/pglite/dist at the version benches/package-lock.json pins. gzip is `gzip -c` at its default level, as the size gate measures. Compares the runtime payload a browser/Node consumer downloads; JS glue is excluded from both sides.",
+	"timestamp": "2026-12-20T18:19:27.675Z",
+	"git_commit": "c5dc5f2",
 	"pglet": {
-		"version": "0.1.0",
-		"wasm_raw_bytes": 1652183,
-		"wasm_gzip_bytes": 662098
+		"version": "0.3.0",
+		"wasm_raw_bytes": 1706582,
+		"wasm_gzip_bytes": 695685
 	},
 	"pglite": {
 		"version": "0.5.8",
@@ -20,9 +20,9 @@
 		"total_gzip_bytes": 5412248
 	},
 	"ratios_pglite_over_pglet": {
-		"raw_total": 10.155484592203164,
-		"gzip_total": 8.174391102223538,
-		"raw_main_wasm_only": 6.105958601438219,
-		"gzip_main_wasm_only": 5.139861470658422
+		"raw_total": 9.83176841194856,
+		"gzip_total": 7.779739393547367,
+		"raw_main_wasm_only": 5.91132509308079,
+		"gzip_main_wasm_only": 4.891713922249294
 	}
 }

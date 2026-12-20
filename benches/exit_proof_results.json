@@ -1,9 +1,9 @@
 {
 	"schema": "exit_proof",
 	"note": "fuz_app `db` suite wall-time per engine leg, isolated by testNamePattern over the shared four-leg files. L1 (pglite, pglet-wasm) in-process; L2 (pglet-server, pg) out-of-process — never compared across the line but by a `ratios` entry marked `crosses_tiers`, which is quoted only labelled as in-process vs over TCP. `ratios` holds the figures the README quotes, each a numerator leg p50 over a denominator leg p50 in one bucket, `null` with a `null_reason` where either leg failed or was not run or the two passed different test counts. `engines` records what the legs ran: `pglite` is the pglite fuz_app's install resolves (not benches/'), `pglet_wasm` the npm package's version, `fuz_app` the checkout's commit. Ratios are the durable signal; absolute seconds flap with the box. Engine boot is amortized over the file set (see wasm_compare_results.json for the cold-start number).",
-	"timestamp": "2026-12-19T22:31:25.479Z",
-	"git_commit": "6d03a34-dirty",
-	"reps": 3,
+	"timestamp": "2026-12-20T18:18:01.104Z",
+	"git_commit": "c5dc5f2",
+	"reps": 2,
 	"warmup": 1,
 	"shared_files": 80,
 	"results": [
@@ -15,20 +15,20 @@
 			"files": 80,
 			"leg_failed": false,
 			"total": {
-				"p50": 29870,
-				"p95": 29987,
-				"mean": 29873.333333333332,
-				"min": 29750,
-				"max": 30000,
-				"cv": 0.0034174052289920897
+				"p50": 29755,
+				"p95": 29786.5,
+				"mean": 29755,
+				"min": 29720,
+				"max": 29790,
+				"cv": 0.0011762728953117123
 			},
 			"tests": {
-				"p50": 28935.582525000005,
-				"p95": 29000.63323169999,
-				"mean": 28912.787463333327,
-				"min": 28794.918776999988,
-				"max": 29007.86108799999,
-				"cv": 0.0030579894499735572
+				"p50": 28822.970394500004,
+				"p95": 28851.469966850003,
+				"mean": 28822.970394500004,
+				"min": 28791.304203000003,
+				"max": 28854.636586000004,
+				"cv": 0.0010986442780388437
 			}
 		},
 		{
@@ -39,20 +39,20 @@
 			"files": 80,
 			"leg_failed": false,
 			"total": {
-				"p50": 6180,
-				"p95": 6198,
-				"mean": 6183.333333333333,
-				"min": 6170,
-				"max": 6200,
-				"cv": 0.002017065976697543
+				"p50": 5615,
+				"p95": 5628.5,
+				"mean": 5615,
+				"min": 5600,
+				"max": 5630,
+				"cv": 0.0026714158504007124
 			},
 			"tests": {
-				"p50": 5314.4113199999965,
-				"p95": 5315.276353199997,
-				"mean": 5306.367311666666,
-				"min": 5289.318147000004,
-				"max": 5315.372467999998,
-				"cv": 0.0022731113942551047
+				"p50": 4742.1753955,
+				"p95": 4751.375743150001,
+				"mean": 4742.1753955,
+				"min": 4731.952786999999,
+				"max": 4752.398004000001,
+				"cv": 0.002155679123488603
 			}
 		},
 		{
@@ -63,20 +63,20 @@
 			"files": 80,
 			"leg_failed": false,
 			"total": {
-				"p50": 25780,
-				"p95": 25897,
-				"mean": 25813.333333333332,
-				"min": 25750,
-				"max": 25910,
-				"cv": 0.0026901687314049147
+				"p50": 10990,
+				"p95": 11008,
+				"mean": 10990,
+				"min": 10970,
+				"max": 11010,
+				"cv": 0.0018198362147406734
 			},
 			"tests": {
-				"p50": 24925.060469000004,
-				"p95": 25026.814435699987,
-				"mean": 24919.780496999996,
-				"min": 24796.160589999996,
-				"max": 25038.120431999985,
-				"cv": 0.003966737305471
+				"p50": 10119.779679,
+				"p95": 10140.981690899996,
+				"mean": 10119.779679,
+				"min": 10096.221888,
+				"max": 10143.337469999997,
+				"cv": 0.0023278956407404966
 			}
 		},
 		{
@@ -87,20 +87,20 @@
 			"files": 80,
 			"leg_failed": false,
 			"total": {
-				"p50": 32000,
-				"p95": 32972,
-				"mean": 32333.333333333332,
-				"min": 31920,
-				"max": 33080,
-				"cv": 0.016360275814331852
+				"p50": 32440,
+				"p95": 32494,
+				"mean": 32440,
+				"min": 32380.000000000004,
+				"max": 32500,
+				"cv": 0.001849568434032003
 			},
 			"tests": {
-				"p50": 31062.555022000004,
-				"p95": 32083.869069399996,
-				"mean": 31421.150246999998,
-				"min": 31003.547310999995,
-				"max": 32197.348407999994,
-				"cv": 0.01748450923081466
+				"p50": 31504.287680999994,
+				"p95": 31531.6937169,
+				"mean": 31504.287680999994,
+				"min": 31473.83652999999,
+				"max": 31534.738832000003,
+				"cv": 0.0009665716396556219
 			}
 		}
 	],
@@ -110,7 +110,7 @@
 			"denominator": "pglet-wasm",
 			"bucket": "tests",
 			"crosses_tiers": false,
-			"value": 5.4447389903948995,
+			"value": 6.078005976297509,
 			"null_reason": null
 		},
 		"pg_over_pglet_wasm_tests": {
@@ -118,7 +118,7 @@
 			"denominator": "pglet-wasm",
 			"bucket": "tests",
 			"crosses_tiers": true,
-			"value": 5.844966291017163,
+			"value": 6.643425232836265,
 			"null_reason": null
 		},
 		"pg_over_pglet_server_tests": {
@@ -126,7 +126,7 @@
 			"denominator": "pglet-server",
 			"bucket": "tests",
 			"crosses_tiers": false,
-			"value": 1.2462379002303074,
+			"value": 3.1131396809335614,
 			"null_reason": null
 		},
 		"pglite_over_pglet_wasm_total": {
@@ -134,13 +134,13 @@
 			"denominator": "pglet-wasm",
 			"bucket": "total",
 			"crosses_tiers": false,
-			"value": 4.833333333333333,
+			"value": 5.29919857524488,
 			"null_reason": null
 		}
 	},
 	"engines": {
 		"pglite": "0.5.8",
 		"pglet_wasm": "0.3.0",
-		"fuz_app": "569a55a97-dirty"
+		"fuz_app": "65047930f"
 	}
 }
