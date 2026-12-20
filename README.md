@@ -17,12 +17,12 @@ and the native server must be built from source for now.
 
 **Today pglet is for tests.**
 On [fuz_app](https://github.com/fuzdev/fuz_app)'s database tests,
-pglet runs ~7.5x faster than [PGlite](https://pglite.dev/)
+pglet runs ~5.4x faster than [PGlite](https://pglite.dev/)
 (which is full [PostgreSQL](https://www.postgresql.org/) compiled to wasm)
-at ~1/8 the gzipped size, and ~7.5x faster than a real PostgreSQL server
-(pglet in-process versus PostgreSQL over TCP; server-to-server it's ~4.8x).
-The whole Vitest run including non-database tests is ~4.9x faster than on PGlite.
-PGlite and PostgreSQL land within about 1% of each other on this suite: most of both legs' database time is
+at ~1/8 the gzipped size, and ~5.8x faster than a real PostgreSQL server
+(pglet in-process versus PostgreSQL over TCP; server-to-server it's ~1.2x).
+The whole Vitest run including non-database tests is ~4.8x faster than on PGlite.
+PGlite and PostgreSQL land within about 7% of each other on this suite: most of both legs' database time is
 the `TRUNCATE` between tests, which costs each of them about the same
 (see [TRADEOFFS.md](TRADEOFFS.md) § Where the suite's time goes) -
 and these measurements will change with optimizations.
