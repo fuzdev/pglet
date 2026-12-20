@@ -3075,6 +3075,79 @@ impl Plan {
         }
     }
 
+    /// An `EXISTS` sub-plan with a `LIMIT` that cannot empty it peeled off: one with no
+    /// `OFFSET` and no count or a constant positive one, the `LIMIT` 18.7's
+    /// `simplify_EXISTS_query` drops. Its target list, if it has one, is the node this
+    /// answers.
+    ///
+    /// The executor reads an `EXISTS` sub-plan through this and [`Self::exists_source`],
+    /// and the planner proves its [`EarlyStop`](super::EarlyStop) over the same node, so
+    /// the two agree on which filter may stop early.
+    #[must_use]
+    pub fn exists_body(&self) -> &Self {
+        match self {
+            Self::Limit {
+                input,
+                limit: None | Some(LimitCount::Const(1..)),
+                offset: None,
+            } => input.exists_body(),
+            _ => self,
+        }
+    }
+
+    /// What an `EXISTS` sub-plan's target list reads: [`Self::exists_body`]'s input when
+    /// that is a `Project`, else the body itself.
+    #[must_use]
+    pub fn exists_source(&self) -> &Self {
+        match self.exists_body() {
+            Self::Project { input, .. } => input,
+            body => body,
+        }
+    }
+
+    /// The one base relation this node reads — a full scan, or an equality index probe —
+    /// as its table and alias; `None` for any other node, a range or GIN probe among them.
+    /// The input an `EXISTS` filter may stop early over; row order is not relied on, since
+    /// [`EarlyStop::Unobservable`](super::EarlyStop) makes which row matches first
+    /// unobservable.
+    #[must_use]
+    pub fn reads_one_relation(&self) -> Option<(&str, Option<&str>)> {
+        match self {
+            Self::Scan { table, alias } => Some((table, alias.as_deref())),
+            #[cfg(feature = "index_acceleration")]
+            Self::IndexScan { table, alias, .. } => Some((table, alias.as_deref())),
+            _ => None,
+        }
+    }
+
+    /// Whether an `EXISTS` sub-plan's target list ([`Self::exists_body`]'s `Project`, if
+    /// any) is inert: every item a literal, a column (`*` included), a parameter or a
+    /// bound value, under an optional alias. Evaluating such an item cannot fail on one
+    /// row and not another, and calls nothing, so evaluating the list over the first row
+    /// alone — or the first row being a different one — changes no answer.
+    ///
+    /// The first row is a plan's: a range or GIN probe yields its rows in key order and
+    /// the stripped build's `Filter(Scan)` in `RowId` order, so a list that can fail
+    /// (`10 / v`) is evaluated over every row on both builds, as 18.7's simplified plan
+    /// never does (`EDGES.md` row 320).
+    #[must_use]
+    pub fn exists_target_list_is_inert(&self) -> bool {
+        fn inert(expr: &Expr) -> bool {
+            match expr {
+                Expr::Literal(_)
+                | Expr::Column { .. }
+                | Expr::Parameter { .. }
+                | Expr::Bound(_) => true,
+                Expr::Alias { expr, .. } => inert(expr),
+                _ => false,
+            }
+        }
+        match self.exists_body() {
+            Self::Project { exprs, .. } => exprs.iter().all(inert),
+            _ => true,
+        }
+    }
+
     /// The expressions this node projects, or an empty slice for a node that projects
     /// none.
     ///

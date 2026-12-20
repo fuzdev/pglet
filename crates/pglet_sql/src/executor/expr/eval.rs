@@ -787,13 +787,18 @@ fn eval_expr_rest<R: ColumnResolver + ?Sized>(
             plan,
             negated,
             correlation,
+            early_stop,
         } => sub.exists.map_or_else(
             || {
                 Err(Error::NotImplemented(
                     "EXISTS subquery requires execution context".into(),
                 ))
             },
-            |exec_fn| Ok(Value::Bool(exec_fn(plan, correlation.get())? ^ negated)),
+            |exec_fn| {
+                Ok(Value::Bool(
+                    exec_fn(plan, correlation.get(), early_stop.get())? ^ negated,
+                ))
+            },
         ),
         Expr::Window { .. } => Err(Error::NotImplemented(
             "window functions must be evaluated via Window plan executor".into(),

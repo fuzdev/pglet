@@ -207,6 +207,47 @@ frames pushed inside the run answer as before. The chain is kept rather than cut
 reference no frame claims falls back to the inner resolver's bare match, which a cut
 chain would let bind an outer qualifier's column to an inner one.
 
+## An `EXISTS` stops at its first row where that is unobservable
+
+18.7 reads an `EXISTS` sub-plan only until its first row, but which rows its filter sees
+is its plan's: a per-row `SubPlan` and an uncorrelated initPlan stop at the first match,
+while the hashed alternative to a correlated `EXISTS` and a hash semi-join evaluate the
+filter over every inner row. Measured: `SELECT o.id, EXISTS (SELECT 1 FROM g WHERE g.k =
+o.id AND 10 / g.v > 0) FROM o` over a few rows is `22012` there, a later row's `v = 0`
+divided by. So pglet stops early only where stopping cannot be seen
+(`execute_exists_subquery`, `executor/query/correlated.rs`):
+
+- **A `LIMIT` that cannot empty the sub-plan is not run** — no `OFFSET`, and no count or
+  a constant positive one, the `LIMIT` 18.7's `simplify_EXISTS_query` drops
+  (`Plan::exists_body`).
+- **An inert target list is evaluated over the first row only**
+  (`Plan::exists_target_list_is_inert`): a `Project` directly under that `LIMIT` whose
+  items are literals, columns, parameters or bound values, which cannot fail on one row
+  and not another. A list that can fail is evaluated over every row, as is any list under
+  a sort, a `DISTINCT`, a grouping, a window, an `OFFSET` or a `LIMIT` not peeled. 18.7
+  drops the list (`simplify_EXISTS_query`), but which row would be first is the plan's: a
+  range probe yields key order and the stripped build's `Filter(Scan)` `RowId` order, so
+  evaluating the first row alone answered on one build and refused on the other
+  (`select/exists_first_row_target_list_range_index_loud.sql`, `EDGES.md` row 320).
+- **The filter stops at its first match only under `EarlyStop::Unobservable`**, a plan
+  fact on the expression beside `Correlation`. The correlation re-walk sets it
+  (`planner::correlation`'s `early_stop_verdict`) when the filter over `Plan::exists_source`
+  reads one relation (a scan or an equality probe) and its predicate passes
+  `dml_residual_is_certain`, the whitelist a write's probe keeps: conjuncts that cannot
+  fail once planning accepted the statement and call nothing, an enclosing column admitted
+  where `ColumnScope::comparison_with_enclosing_is_legal` proves the pair has an operator
+  — and the target list is inert. Over such a filter the rows after the first match raise
+  nothing and run nothing, and nothing reads which row matched, so whether they are read
+  changes no answer on either build. "Cannot fail" is pglet's comparisons': 18.7 compares
+  a `numeric` with a `double precision` through a per-row cast that raises `22003` for
+  `1e400`, which pglet's comparison does not (`EDGES.md` row 149's residual). Anything else runs over every
+  row: a conjunct that can fail, an `OR`, a nested sub-plan, a join, a sort.
+
+The verdict is monotone as `Correlation` is, so a pass over an incomplete chain sets a
+sound one. The stripped build has no whitelist and proves none: its `EXISTS` filters read
+every row, with the same answers. Below the filter the input still runs whole (a scan
+reads every row, a probe fetches every matching one); `EDGES.md` row 320 holds what stays.
+
 ## A grouping query's aggregates are values the scalar walk reads by node
 
 A `Plan::Aggregate` evaluates its `HAVING` predicate and its select list through the

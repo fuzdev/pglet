@@ -11,6 +11,11 @@ released version under a fresh `## Unreleased` declaring a patch.
 ## Unreleased
 <!-- bump: patch -->
 
+- perf: an `EXISTS` / `NOT EXISTS` stops at its first match where nothing past it can be
+  seen: a filter over one table that cannot fail (column comparisons, `IS [NOT] NULL`) under
+  a target list of literals, columns or parameters, correlated or not; no answer changes,
+  and a filter or target list that can fail still runs over every row
+
 ## 0.4.0
 
 - feat: `ALTER INDEX … RENAME TO` (was `42601`), and `ALTER TABLE … RENAME TO` over an index

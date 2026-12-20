@@ -345,7 +345,7 @@ pub fn execute_plan_node<S: Storage>(
     match plan {
         Plan::Filter { input, predicate } => {
             let child = execute_plan_node(input, schema, storage, env)?;
-            filter_materialized(child, input, predicate, schema, storage, env)
+            filter_materialized(child, input, predicate, schema, storage, env, false)
         }
         Plan::Project {
             input,
@@ -502,7 +502,10 @@ fn lateral_join_materialized<S: Storage>(
     )
 }
 
-/// A `Filter` over its input's rows, executed: each row the predicate holds for.
+/// A `Filter` over its input's rows, executed: each row the predicate holds for, or with
+/// `first_only` the first such row alone, the predicate evaluated over no row after it
+/// (an `EXISTS` whose planner proved that unobservable — `correlated`'s
+/// `execute_exists_subquery`).
 #[inline(never)]
 fn filter_materialized<S: Storage>(
     child: (Vec<Vec<Value>>, Vec<ColumnDesc>),
@@ -511,6 +514,7 @@ fn filter_materialized<S: Storage>(
     schema: &Schema,
     storage: &S,
     env: EvalEnv<'_>,
+    first_only: bool,
 ) -> Result<(Vec<Vec<Value>>, Vec<ColumnDesc>)> {
     let (rows, columns) = child;
     let col_names: Vec<&str> = columns.iter().map(|c| c.name.as_str()).collect();
@@ -530,6 +534,9 @@ fn filter_materialized<S: Storage>(
         )?;
         if predicate_holds(&result, BoolContext::Where)? {
             filtered.push(row);
+            if first_only {
+                break;
+            }
         }
     }
 

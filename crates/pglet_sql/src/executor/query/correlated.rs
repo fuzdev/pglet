@@ -10,7 +10,7 @@
 
 use crate::Result;
 use crate::catalog::Schema;
-use crate::planner::{Correlation, Expr, Plan};
+use crate::planner::{Correlation, EarlyStop, Expr, Plan};
 use crate::types::{TypeOid, Value};
 use std::rc::Rc;
 
@@ -19,7 +19,7 @@ use super::super::expr::{
     ColumnResolver, EvalEnv, InSet, OuterFrame, ScopeIdentity, SimpleColumns, SubplanAnswer,
     SubplanMemo, SubqueryExec, eval_expr_full,
 };
-use super::execute_plan_node;
+use super::{execute_plan_node, filter_materialized, project_materialized};
 
 /// Evaluate an expression with full subquery support (scalar / IN / EXISTS).
 ///
@@ -146,9 +146,9 @@ pub fn eval_expr_subquery_with<S: Storage, R: ColumnResolver + ?Sized>(
             execute_in_subquery(plan, schema, storage, env)
         })
     };
-    let exists_fn = |plan: &Plan, correlation: Correlation| {
+    let exists_fn = |plan: &Plan, correlation: Correlation, early_stop: EarlyStop| {
         run_sub_plan(plan, correlation, memo, child, |env| {
-            execute_exists_subquery(plan, schema, storage, env)
+            execute_exists_subquery(plan, early_stop, schema, storage, env)
         })
     };
     eval_expr_full(
@@ -241,16 +241,66 @@ fn execute_in_subquery<S: Storage>(
 /// Execute an `EXISTS(SELECT ...)` sub-plan and report whether it returned any
 /// rows.
 ///
-/// Position-agnostic: returns the bare existence (`!rows.is_empty()`), with the
-/// `NOT EXISTS` negation applied by the caller. Unlike `execute_scalar_subquery`,
-/// the inner query may project any number of columns — only row presence matters
-/// (so `SELECT 1`, `SELECT *`, and multi-column inner queries all work).
+/// Position-agnostic: returns the bare existence, with the `NOT EXISTS` negation applied
+/// by the caller. The inner query may project any number of columns — only row presence
+/// matters (so `SELECT 1`, `SELECT *`, and multi-column inner queries all work).
+///
+/// It reads less of the sub-plan only where that cannot be seen, in three steps:
+///
+/// - **A `LIMIT` that cannot empty it is not run** ([`Plan::exists_body`]): 18.7's
+///   `simplify_EXISTS_query` drops it.
+/// - **An inert target list is evaluated over the first row only**
+///   ([`Plan::exists_target_list_is_inert`]: literals, columns, parameters). Which row is
+///   first is the plan's — a range probe reads in key order, the stripped build's scan in
+///   `RowId` order — so a list that can fail (`10 / v`) is evaluated over every row, as
+///   before, on both builds; 18.7's `simplify_EXISTS_query` drops it, so an error
+///   there in any row, the first included, is a loud over-refusal here (`EDGES.md` row 320).
+/// - **The filter stops at its first match only where [`EarlyStop::Unobservable`]**, the
+///   planner's proof that the rows after it can raise nothing and call nothing and that
+///   the target list is inert. Without it the filter runs over every row of its input, as
+///   before: 18.7's hashed alternative to a correlated `EXISTS` evaluates the filter over
+///   every row too.
+///
+/// Everything below the filter, and a sub-plan of any other shape, runs whole.
 pub fn execute_exists_subquery<S: Storage>(
     plan: &Plan,
+    early_stop: EarlyStop,
     schema: &Schema,
     storage: &S,
     env: EvalEnv<'_>,
 ) -> Result<bool> {
-    let (rows, _columns) = execute_plan_node(plan, schema, storage, env)?;
-    Ok(!rows.is_empty())
+    crate::depth::check_stack()?;
+    let env = env.with_schema(schema).with_toast_status(storage);
+    let body = plan.exists_body();
+    let source = plan.exists_source();
+    let (mut rows, columns) = match source {
+        Plan::Filter { input, predicate }
+            if early_stop == EarlyStop::Unobservable && input.reads_one_relation().is_some() =>
+        {
+            let child = execute_plan_node(input, schema, storage, env)?;
+            filter_materialized(child, input, predicate, schema, storage, env, true)?
+        }
+        _ => execute_plan_node(source, schema, storage, env)?,
+    };
+    if rows.is_empty() {
+        return Ok(false);
+    }
+    if let Plan::Project {
+        exprs, enclosing, ..
+    } = body
+    {
+        if plan.exists_target_list_is_inert() {
+            rows.truncate(1);
+        }
+        project_materialized(
+            (rows, columns),
+            source,
+            (exprs, enclosing),
+            schema,
+            storage,
+            env,
+            &mut |expr, eval| eval(expr),
+        )?;
+    }
+    Ok(true)
 }

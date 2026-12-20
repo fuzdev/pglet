@@ -7,19 +7,19 @@
 # all. A counter that grows is progress and is reported rather than failed.
 # Regenerate rather than hand-editing.
 
-rust.passed = 2529
+rust.passed = 2546
 rust.failed = 0
-fixtures.passed = 5519
+fixtures.passed = 5579
 fixtures.failed = 0
 fixtures.skipped = 38
-fixtures.declared_text = 2324
-fixtures.declared_extended = 2654
+fixtures.declared_text = 2345
+fixtures.declared_extended = 2692
 fixtures.divergent = 0
-fixtures_profile_lock.passed = 806
+fixtures_profile_lock.passed = 830
 fixtures_profile_lock.failed = 0
 fixtures_profile_lock.skipped = 0
-fixtures_profile_lock.declared_text = 329
-fixtures_profile_lock.declared_extended = 408
+fixtures_profile_lock.declared_text = 343
+fixtures_profile_lock.declared_extended = 423
 fixtures_profile_lock.divergent = 0
 dump.passed = 1
 dump.failed = 0

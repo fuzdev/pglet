@@ -2441,6 +2441,7 @@ COPY g (id, \"order\", tags, note) FROM stdin;
                 plan: _,
                 negated: _,
                 correlation: _,
+                early_stop: _,
             } => ("Exists", Vec::new()),
             Expr::Negate(e) => ("Negate", vec![e.as_ref()]),
             Expr::UnaryPlus(e) => ("UnaryPlus", vec![e.as_ref()]),

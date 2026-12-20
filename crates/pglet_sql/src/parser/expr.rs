@@ -14,8 +14,8 @@
 use crate::catalog::Collation;
 use crate::lexer::{Keyword, PgClass, Token, TokenKind};
 use crate::planner::{
-    BinaryOp, BoolTest, CorrelationFact, Expr, Literal, SetQuantifier, SqlValueFunction,
-    StringFunc, WindowFunc,
+    BinaryOp, BoolTest, CorrelationFact, EarlyStopFact, Expr, Literal, SetQuantifier,
+    SqlValueFunction, StringFunc, WindowFunc,
 };
 use crate::types::{PgInterval, TypeOid, Value};
 use crate::{Error, Result};
@@ -656,6 +656,7 @@ impl Parser<'_> {
             plan: Box::new(plan),
             negated,
             correlation: CorrelationFact::UNPROVEN,
+            early_stop: EarlyStopFact::UNPROVEN,
         })
     }
 

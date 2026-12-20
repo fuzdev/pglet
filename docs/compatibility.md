@@ -85,7 +85,7 @@ seem to disagree, the record wins.
 | [`timestamptz` text wire output](#timestamptz-text-wire-output) | ✅ | Rendered with the `+00` offset, so a text-protocol driver reads the right instant. |
 | [`ErrorResponse` structured fields](#errorresponse-structured-fields) | ⚠️ | SQLSTATE, message, detail, hint, position and the table / column / constraint fields where PostgreSQL sends them; a field pglet can't fill truthfully is omitted, and some are not sent yet. |
 | [`jsonb_build_object`, `to_jsonb`, `IS [NOT] DISTINCT FROM`](#jsonb_build_object-to_jsonb-is-not-distinct-from) | ⚠️ | `jsonb_build_object`, `to_jsonb` over a value or a select list's whole-row reference (`to_jsonb(t)`, and `t::text` its text output), and the null-safe `IS [NOT] DISTINCT FROM`. A `float4` value is widened and a `char(n)` unpadded (`EDGES.md` row 306); a whole-row reference elsewhere is `42703` (row 334). |
-| [Scalar `EXISTS` / `NOT EXISTS`](#scalar-exists--not-exists) | ⚠️ | Plain and correlated `EXISTS` / `NOT EXISTS`; the sub-plan runs to the end, so a row past the first match that raises an error fails the query where PostgreSQL succeeds (`EDGES.md` row 320). |
+| [Scalar `EXISTS` / `NOT EXISTS`](#scalar-exists--not-exists) | ⚠️ | Plain and correlated `EXISTS` / `NOT EXISTS`; a filter that cannot fail stops at its first match, but a filter or target list that can fail runs to the end, so an error in a row past the first match, or in the target list on any row, fails the query where PostgreSQL succeeds (`EDGES.md` row 320). |
 | [`INSERT … SELECT` + `unnest($N)` in a SELECT projection](#insert--select--unnestn-in-a-select-projection) | ⚠️ | `INSERT … SELECT`, and `unnest($1)` in a `SELECT` with no `FROM`; `unnest(…)` in the select list of a query with a `FROM` is `0A000`. |
 | [`generate_series` in `FROM`](#generate_series-in-from) | ⚠️ | The `integer` and `bigint` series over constant and parameter arguments, up to 1 000 000 rows (`54000` past it); the `numeric` and timestamp series, an argument naming a column (the lateral form, written `LATERAL` or not) or holding a subquery, and the select-list form are refused (`EDGES.md` row 321). |
 | [pg_catalog introspection (drizzle-kit push etc.)](#pg_catalog-introspection-drizzle-kit-push-etc) | ⚠️ | The catalogs and functions ORM introspection reads (`pg_class`, `pg_attribute`, `pg_type`, `pg_constraint`, `pg_index`, `pg_enum`, `pg_tables`, `pg_indexes`, …), several with a subset of their columns; `::regclass` and `to_regclass` answer a name typed `text`. |
@@ -3293,8 +3293,11 @@ aggregate's argument (`EDGES.md` row 334).
 Non-correlated (`query_has_fact`, including a no-FROM projection) and **correlated**: the
 orphan-fact `NOT EXISTS` and the cell-authz `EXISTS (… g.cell_id = c.id)` both run end to
 end (outer-scope names resolve at eval time via `EvalEnv`, with alias-aware scoping). The
-sub-plan runs to the end instead of stopping at its first row, so an error in a later row
-is raised where 18.6 returns a result (`EDGES.md` row 320).
+filter over one relation that cannot fail (column comparisons, `IS [NOT] NULL`) under a
+target list of literals, columns or parameters stops at its first match (`docs/scope.md`
+§ An `EXISTS` stops at its first row where that is unobservable). A filter or target list
+that can fail runs to the end, so an error in a later row, or in the target list on any row, is raised where 18.7's plan may
+return a result (`EDGES.md` row 320).
 
 ### `INSERT … SELECT` + `unnest($N)` in a SELECT projection
 

@@ -59,6 +59,55 @@ impl PartialEq for CorrelationFact {
     }
 }
 
+/// What the planner proved about an `EXISTS` sub-plan's rows after its first match: the
+/// fact that lets the executor stop its `WHERE` there.
+///
+/// [`Self::Unobservable`] is a proof that the sub-plan's `WHERE` — the filter directly
+/// over its one relation, under the target list and a `LIMIT` that cannot empty it
+/// ([`super::Plan::exists_source`]) — cannot fail and calls nothing, so whether the
+/// rows after the first match are read changes no answer, raises nothing and runs no
+/// side effect. 18.7 may read them or not, by its plan: a per-row `SubPlan` stops at the
+/// first row, while its hashed alternative and a hash semi-join evaluate the filter over
+/// every row (measured: a correlated `EXISTS` over a few rows raises a later row's
+/// `10 / v` there). So a filter that can fail is [`Self::Unproven`] and evaluated whole,
+/// as before. The proof is `planner::correlation`'s, over the accelerated build's
+/// residual whitelist; the stripped build proves nothing and reads every row.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum EarlyStop {
+    /// The filter runs over every row.
+    #[default]
+    Unproven,
+    /// The filter may stop at its first match.
+    Unobservable,
+}
+
+/// An `EXISTS` expression's [`EarlyStop`], as a field of the expression: not part of its
+/// identity, for [`CorrelationFact`]'s reasons.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EarlyStopFact(EarlyStop);
+
+impl EarlyStopFact {
+    /// The fact before the correlation re-walk proves anything: every row.
+    pub const UNPROVEN: Self = Self(EarlyStop::Unproven);
+
+    /// The verdict.
+    #[must_use]
+    pub const fn get(self) -> EarlyStop {
+        self.0
+    }
+
+    /// Record `verdict`.
+    pub const fn set(&mut self, verdict: EarlyStop) {
+        self.0 = verdict;
+    }
+}
+
+impl PartialEq for EarlyStopFact {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
 /// Expression in a query plan.
 //
 // Walkers that recurse over an expression's direct scalar sub-expressions share one
@@ -149,6 +198,9 @@ pub enum Expr {
         /// What the planner proved of the sub-plan's reads of enclosing levels.
         #[serde(skip)]
         correlation: CorrelationFact,
+        /// What the planner proved of the sub-plan's rows after its first match.
+        #[serde(skip)]
+        early_stop: EarlyStopFact,
     },
     /// IN list - `expr [NOT] IN (val1, val2, ...)`.
     InList {
@@ -5347,6 +5399,7 @@ mod child_visitor_tests {
                 plan: dummy_plan(),
                 negated: false,
                 correlation: crate::planner::CorrelationFact::UNPROVEN,
+                early_stop: crate::planner::EarlyStopFact::UNPROVEN,
             },
         ] {
             assert_eq!(children(&leaf), "", "{leaf:?} should be a leaf");
@@ -5658,6 +5711,7 @@ mod plan_is_not_persistable {
                     plan: plan(),
                     negated: true,
                     correlation: crate::planner::CorrelationFact::UNPROVEN,
+                    early_stop: crate::planner::EarlyStopFact::UNPROVEN,
                 },
             ),
             (
@@ -5666,6 +5720,7 @@ mod plan_is_not_persistable {
                     plan: plan(),
                     negated: false,
                     correlation: crate::planner::CorrelationFact::UNPROVEN,
+                    early_stop: crate::planner::EarlyStopFact::UNPROVEN,
                 })),
             ),
         ]
@@ -6609,6 +6664,7 @@ mod serialize_expr_determinism {
                 plan: Box::new(subplan()),
                 negated: true,
                 correlation: crate::planner::CorrelationFact::UNPROVEN,
+                early_stop: crate::planner::EarlyStopFact::UNPROVEN,
             },
             Expr::InSubquery {
                 expr: Box::new(Expr::Bound(Value::Numeric(

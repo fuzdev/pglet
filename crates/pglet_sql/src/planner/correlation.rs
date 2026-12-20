@@ -62,7 +62,7 @@ use super::coercion::{ColumnScope, OutputEntry, check_boolean_clause, resolve_ex
 use super::dml::{
     insert_returning_relations, lowers_clauses, on_conflict_action_scope, returning_scope,
 };
-use super::expr::{BoolContext, Correlation, CorrelationFact, Expr};
+use super::expr::{BoolContext, Correlation, CorrelationFact, EarlyStop, Expr};
 use super::plan::{
     CtePlan, EnclosingColumns, InsertRows, OnConflictAction, Plan, scan_effective_name,
 };
@@ -1500,10 +1500,19 @@ fn descend_subplans(
         return Ok(());
     }
     match expr {
-        Expr::Subquery { plan, correlation }
-        | Expr::Exists {
-            plan, correlation, ..
-        } => resolve_subplan(plan, correlation, here, schema, chain_is_complete),
+        Expr::Subquery { plan, correlation } => {
+            resolve_subplan(plan, correlation, here, schema, chain_is_complete)
+        }
+        Expr::Exists {
+            plan,
+            correlation,
+            early_stop,
+            ..
+        } => {
+            resolve_subplan(plan, correlation, here, schema, chain_is_complete)?;
+            early_stop.set(early_stop_verdict(plan, here, schema));
+            Ok(())
+        }
         Expr::InSubquery {
             expr: subject,
             plan,
@@ -2062,6 +2071,57 @@ fn resolve_subplan(
         },
     );
     resolved
+}
+
+/// Whether an `EXISTS` sub-plan's filter may stop at its first match
+/// ([`EarlyStop`]): the filter over [`Plan::exists_source`] reads one relation
+/// ([`Plan::reads_one_relation`]) and its predicate is one the residual whitelist
+/// admits (`super::index_selection`'s `dml_residual_is_certain`) — conjuncts that cannot
+/// fail once planning accepted the statement and call nothing, a comparison with an
+/// enclosing level's column admitted where `ColumnScope::comparison_with_enclosing_is_legal`
+/// proves the pair has an operator. Such a filter raises nothing and runs no side effect
+/// over the rows after its first match, and the target list must be inert
+/// ([`Plan::exists_target_list_is_inert`]), so nothing reads which row matched first: a
+/// list that can fail would be evaluated over that row alone, and which row is first is
+/// the plan's. Stopping there is unobservable.
+///
+/// Judged after the sub-plan's own walk, over the plan it left (a lifted probe's residual
+/// included), against the sub-plan's level chained in front of `outer` as that walk
+/// chained it. Monotone as [`Correlation`] is: an enclosing binding an incomplete chain
+/// proves stays proved as the chain grows, so a verdict from an earlier pass is sound and
+/// the last pass's stands.
+#[cfg(feature = "index_acceleration")]
+fn early_stop_verdict(plan: &Plan, outer: &ColumnScope, schema: &Schema) -> EarlyStop {
+    if !plan.exists_target_list_is_inert() {
+        return EarlyStop::Unproven;
+    }
+    let Plan::Filter { input, predicate } = plan.exists_source() else {
+        return EarlyStop::Unproven;
+    };
+    let Some((table, alias)) = input.reads_one_relation() else {
+        return EarlyStop::Unproven;
+    };
+    let here = level_scope(plan, schema).nested_in(outer);
+    let enclosing_comparison =
+        |own: &Expr, enclosing: &Expr| here.comparison_with_enclosing_is_legal(own, enclosing);
+    if super::index_selection::dml_residual_is_certain(
+        predicate,
+        table,
+        alias,
+        schema,
+        &enclosing_comparison,
+    ) {
+        EarlyStop::Unobservable
+    } else {
+        EarlyStop::Unproven
+    }
+}
+
+/// The stripped build proves no filter unobservable: without the residual whitelist an
+/// `EXISTS` filter runs over every row.
+#[cfg(not(feature = "index_acceleration"))]
+const fn early_stop_verdict(_plan: &Plan, _outer: &ColumnScope, _schema: &Schema) -> EarlyStop {
+    EarlyStop::Unproven
 }
 
 /// Judge the column references `expr` holds at this level — not inside a sub-plan,

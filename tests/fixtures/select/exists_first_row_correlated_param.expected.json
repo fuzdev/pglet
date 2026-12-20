@@ -1,0 +1,20 @@
+{
+  "rows": [
+    {
+      "e": true,
+      "id": 1,
+      "ne": false
+    },
+    {
+      "e": true,
+      "id": 2,
+      "ne": true
+    },
+    {
+      "e": false,
+      "id": 3,
+      "ne": true
+    }
+  ],
+  "rowCount": 3
+}

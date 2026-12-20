@@ -370,6 +370,12 @@ fn column_name_for(expr: &Expr, table: &str, alias: Option<&str>) -> Option<Stri
 ///   none.
 ///
 /// Every other conjunct declines the probe.
+///
+/// "Cannot fail" is pglet's comparisons', not 18.7's: 18.7 compares a `numeric` with a
+/// `double precision` by casting the `numeric` per row and raises `22003` for `1e400`,
+/// where pglet compares without the cast and answers (`EDGES.md` row 149's residual). The
+/// whitelist relies on pglet's comparisons never failing; closing that pair would mean
+/// taking a comparison through a lossy implicit cast off it.
 pub fn dml_residual_is_certain(
     residual: &Expr,
     table: &str,

@@ -3339,6 +3339,74 @@ fn a_nested_level_probes_its_index_with_an_enclosing_column() {
     }
 }
 
+// The verdict an `EXISTS` filter may stop at its first match on: proved only where the
+// filter over one relation cannot fail and calls nothing. No differential fixture can
+// see a wrong `Unobservable` on a filter that cannot fail, and the stripped build proves
+// none, so the verdict itself is asserted here.
+#[cfg(feature = "index_acceleration")]
+#[test]
+fn an_exists_filter_stops_early_only_where_it_cannot_fail() {
+    let schema = schema_with_correlated_child();
+    for (sql, want) in [
+        // The cell-grant shape: a probe on the key, a comparison residual.
+        (
+            "SELECT v FROM o WHERE EXISTS (SELECT 1 FROM g WHERE g.oid = o.id AND g.x < 3)",
+            EarlyStop::Unobservable,
+        ),
+        // Unindexed, the correlated comparison left in the filter.
+        (
+            "SELECT v FROM o WHERE EXISTS (SELECT 1 FROM g WHERE g.id = o.id AND g.x IS NOT NULL)",
+            EarlyStop::Unobservable,
+        ),
+        // Uncorrelated, under a `LIMIT` that cannot empty it.
+        (
+            "SELECT v FROM o WHERE EXISTS (SELECT 1 FROM g WHERE g.id = 1 LIMIT 1)",
+            EarlyStop::Unobservable,
+        ),
+        // A conjunct that can fail on a later row.
+        (
+            "SELECT v FROM o WHERE EXISTS (SELECT 1 FROM g WHERE g.oid = o.id AND 10 / g.x > 0)",
+            EarlyStop::Unproven,
+        ),
+        // An `OR` is not split, so it is not a whitelisted conjunct.
+        (
+            "SELECT v FROM o WHERE EXISTS (SELECT 1 FROM g WHERE g.id = o.id OR g.x = 1)",
+            EarlyStop::Unproven,
+        ),
+        // A nested sub-plan in the filter.
+        (
+            "SELECT v FROM o WHERE EXISTS (SELECT 1 FROM g WHERE g.id = o.id \
+             AND EXISTS (SELECT 1 FROM g AS h WHERE h.oid = g.id))",
+            EarlyStop::Unproven,
+        ),
+        // A target list that can fail: the first match's row would be the only one it
+        // reads, and which row matches first is the plan's.
+        (
+            "SELECT v FROM o WHERE EXISTS (SELECT 10 / g.x FROM g WHERE g.oid = o.id)",
+            EarlyStop::Unproven,
+        ),
+        // An `OFFSET`, which 18.7 does not simplify away.
+        (
+            "SELECT v FROM o WHERE EXISTS (SELECT 1 FROM g WHERE g.id = 1 OFFSET 1)",
+            EarlyStop::Unproven,
+        ),
+        // A join under the filter: not one relation.
+        (
+            "SELECT v FROM o WHERE EXISTS (SELECT 1 FROM g, o AS p WHERE g.oid = p.id)",
+            EarlyStop::Unproven,
+        ),
+    ] {
+        let Plan::Filter {
+            predicate: Expr::Exists { early_stop, .. },
+            ..
+        } = from_source(plan_select(&schema, sql))
+        else {
+            panic!("{sql}: expected a WHERE EXISTS (…) over the FROM source");
+        };
+        assert_eq!(early_stop.get(), want, "{sql}");
+    }
+}
+
 #[cfg(feature = "index_acceleration")]
 #[test]
 fn a_two_level_nest_probes_with_the_outermost_column() {

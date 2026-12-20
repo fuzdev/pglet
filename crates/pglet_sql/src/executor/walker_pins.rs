@@ -171,9 +171,9 @@ use super::helpers::{ProjectionScope, expr_column_info};
 use crate::catalog::Schema;
 use crate::parser::parse;
 use crate::planner::{
-    AggregateFunc, BinaryOp, BoolTest, BuiltinFn, ColumnSizeOrigin, CorrelationFact, Expr,
-    LeafScope, Literal, MathFunc, Plan, PlannerScope, SequenceFunc, StringFunc, TypeScope, Typmod,
-    VariadicFunc, WindowFunc,
+    AggregateFunc, BinaryOp, BoolTest, BuiltinFn, ColumnSizeOrigin, CorrelationFact, EarlyStopFact,
+    Expr, LeafScope, Literal, MathFunc, Plan, PlannerScope, SequenceFunc, StringFunc, TypeScope,
+    Typmod, VariadicFunc, WindowFunc,
 };
 use crate::types::{ColumnDesc, TypeOid, Value};
 
@@ -366,6 +366,7 @@ fn variants_with_no_unknown_ness_to_carry_agree_on_both_walks() {
                 plan: Box::new(scan),
                 negated: false,
                 correlation: CorrelationFact::UNPROVEN,
+                early_stop: EarlyStopFact::UNPROVEN,
             },
             TypeOid::Bool,
         ),
