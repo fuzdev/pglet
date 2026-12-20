@@ -1,0 +1,53 @@
+{
+  "rows": [
+    {
+      "col": "list_id",
+      "coll": null,
+      "def": null,
+      "sch": null
+    },
+    {
+      "col": "position",
+      "coll": "C",
+      "def": "'a0'::text",
+      "sch": "pg_catalog"
+    },
+    {
+      "col": "p",
+      "coll": "POSIX",
+      "def": null,
+      "sch": "pg_catalog"
+    },
+    {
+      "col": "q",
+      "coll": "C",
+      "def": null,
+      "sch": "pg_catalog"
+    },
+    {
+      "col": "r",
+      "coll": "ucs_basic",
+      "def": null,
+      "sch": "pg_catalog"
+    },
+    {
+      "col": "s",
+      "coll": null,
+      "def": null,
+      "sch": null
+    },
+    {
+      "col": "d",
+      "coll": "C",
+      "def": "'x'::text",
+      "sch": "pg_catalog"
+    },
+    {
+      "col": "z",
+      "coll": "C",
+      "def": null,
+      "sch": "pg_catalog"
+    }
+  ],
+  "rowCount": 8
+}

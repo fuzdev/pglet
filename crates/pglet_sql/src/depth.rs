@@ -585,6 +585,7 @@ pub fn catalog_depth(schema: &Schema) -> usize {
                 varchar_length: _,
                 identity,
                 temporal_precision: _,
+                collation: _,
             } = column;
             // Exhaustive, named, no wildcard: a new `ColumnDefault` arm must be
             // decided here before it compiles.

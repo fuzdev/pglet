@@ -388,6 +388,8 @@ struct ParsedColumn {
     /// `nextval` default over an engine-named sequence, and is implicitly `NOT NULL`
     /// ([`ParsedColumn::nullable`]).
     implicit_sequence: bool,
+    /// The declared `COLLATE`.
+    collation: Option<String>,
     /// Column-level `CHECK` constraints, each carrying its declared `CONSTRAINT <n>`
     /// name when one was given.
     checks: Vec<CheckConstraintDef>,
@@ -718,9 +720,9 @@ impl Parser<'_> {
 
     /// Parse one index key part: an expression, with an optional trailing opclass
     /// identifier and `ASC`/`DESC` / `NULLS FIRST|LAST` ordering — all consumed and
-    /// ignored.
+    /// ignored, as is a trailing `COLLATE`: every index is in the bytes' order.
     fn parse_index_key_part(&mut self) -> Result<Expr> {
-        let expr = self.parse_expr_bp(0)?;
+        let expr = self.parse_expr_bp(0)?.without_collate();
         reject_persisted_expr_constructs(&expr, PersistedExprContext::IndexExpression)?;
         // An opclass (`text_pattern_ops`) is a bare identifier following the key.
         if matches!(self.ts.peek_kind(), TokenKind::Identifier) {
@@ -884,6 +886,7 @@ impl Parser<'_> {
                         nullable,
                         default: pc.default,
                         implicit_sequence: pc.implicit_sequence,
+                        collation: pc.collation,
                         identity: pc.identity,
                         identity_start: pc.identity_start,
                         sequence_name: pc.identity_sequence_name,
@@ -1251,16 +1254,17 @@ impl Parser<'_> {
         let nullable = pc.nullable();
         Ok(Plan::AlterTableAddColumn {
             table,
-            column: ColumnDef {
+            column: Box::new(ColumnDef {
                 name: pc.name,
                 type_name: pc.type_name,
                 nullable,
                 default: pc.default,
                 implicit_sequence: pc.implicit_sequence,
+                collation: pc.collation,
                 identity: pc.identity,
                 identity_start: pc.identity_start,
                 sequence_name: pc.identity_sequence_name,
-            },
+            }),
             foreign_key: pc.foreign_key,
             column_uniques: pc.column_uniques,
             checks: pc.checks,
@@ -1449,6 +1453,7 @@ impl Parser<'_> {
         let mut foreign_key = None;
         let mut identity = None;
         let mut identity_options = IdentityOptions::default();
+        let mut collation = None;
         // `transformColumnDefinition`'s `saw_default`. A `SERIAL` type name seeds it
         // because that spelling *is* a default clause there (it synthesizes the
         // `nextval`), which is why the flag is not simply `default.is_some()`.
@@ -1467,6 +1472,19 @@ impl Parser<'_> {
                 None
             };
             let named = declared_name.is_some();
+
+            // `COLLATE` is a clause of the column beside its constraints, in any order
+            // with them, and takes no `CONSTRAINT` name.
+            if !named && self.ts.at_kw(Keyword::Collate) {
+                if collation.is_some() {
+                    return Err(Error::syntax_sentence(
+                        "multiple COLLATE clauses not allowed",
+                    ));
+                }
+                self.ts.bump()?;
+                collation = Some(self.parse_collation_name()?);
+                continue;
+            }
 
             if self.ts.eat_kw(Keyword::Not)? {
                 self.ts.expect_kw(Keyword::Null)?;
@@ -1574,6 +1592,7 @@ impl Parser<'_> {
             column_uniques,
             default,
             implicit_sequence,
+            collation,
             checks,
             foreign_key,
             identity,

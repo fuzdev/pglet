@@ -336,8 +336,10 @@ const PAGE_ID_LIMIT: PageId = (i64::MAX as u64 - DATA_REGION_START) / PAGE_SIZE 
 /// reads exactly the fields a struct declares — and the reopen fails or misreads.
 /// v32 (`PGMX`) moved what an index entry's key bytes mean: a `jsonb` GIN token over an
 /// object key or string past 125 bytes holds its hash (`pglet_sql::gin`), where a v31
-/// build wrote the text whole. A v31 store decodes cleanly, and an `@>` probe for a long
-/// string would look under the hash and miss every row its index holds.
+/// build wrote the text whole, so an `@>` probe for a long string would look under the
+/// hash and miss every row its index holds.
+/// The catalog's `Column` gained `collation` in the same version, so a v31 catalog also
+/// decodes a field short.
 /// A stale-magic file would mis-read its index entries, catalog, or slot — or read a
 /// stored expression as another value — so reopen
 /// rejects every older magic (`PGMT` v1 … `PGMW` v31) with a clear stale-format error

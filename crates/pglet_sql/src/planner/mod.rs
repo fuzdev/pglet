@@ -74,9 +74,10 @@ pub use legality::{
     check_expr_node_operand_types, comparison_enum_literal_legality, comparison_legality,
     comparison_symbol, concat_legality, concat_undefined, containment_legality, containment_symbol,
     enum_in_constant_legality, enum_in_label_legality, enum_label_legality, enum_literal_legality,
-    json_get_legality, json_operator_legality, json_operator_symbol, like_legality, like_symbol,
-    math_fn_arg_legality, mirrored_comparison_op, negate_legality, one_sided_comparison_legality,
-    regex_legality, regex_symbol, starts_with_legality, unification_branches, unknown_aware_type,
+    is_collatable, json_get_legality, json_operator_legality, json_operator_symbol, like_legality,
+    like_symbol, math_fn_arg_legality, mirrored_comparison_op, negate_legality,
+    one_sided_comparison_legality, regex_legality, regex_symbol, starts_with_legality,
+    unification_branches, unknown_aware_type,
 };
 pub use param_types::{ParamTargets, infer_param_targets, infer_param_types};
 pub use plan::{

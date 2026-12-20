@@ -994,6 +994,7 @@ fn expr_type_oid(expr: &Expr, scope: ProjectionScope<'_>) -> TypeOid {
             }
             BinaryOp::Containment | BinaryOp::ContainedBy => TypeOid::Bool,
             BinaryOp::AtTimeZone => TypeOid::Timestamp,
+            BinaryOp::Collate => expr_type_oid(left, scope),
         },
         // Negation preserves the type of the inner expression
         Expr::Negate(inner) | Expr::UnaryPlus(inner) => expr_type_oid(inner, scope),

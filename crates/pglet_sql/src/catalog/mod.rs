@@ -24,7 +24,7 @@ pub use constraints_view::{
 pub use information_schema::InformationSchema;
 pub use pg_catalog::PgCatalog;
 pub use schema::{
-    CheckConstraint, Column, ColumnDefault, ConstraintKind, EnumType, ForeignKey,
+    CheckConstraint, Collation, Column, ColumnDefault, ConstraintKind, EnumType, ForeignKey,
     IdentityGeneration, Index, IndexKey, NumericTypmod, ReferentialAction, Schema, Sequence,
     SequenceOwner, Table, Uniqueness, deserialize_schema, is_system_column_name, make_object_name,
     pg_type_modifier_spelling, serialize_schema,

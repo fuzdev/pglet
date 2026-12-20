@@ -1,0 +1,8 @@
+{
+  "rows": [
+    {
+      "def": "CHECK (((v || (w COLLATE \"C\")) <> 'x'::text))"
+    }
+  ],
+  "rowCount": 1
+}

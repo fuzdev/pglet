@@ -2,6 +2,7 @@
 
 use super::common_type::{nullif_result_type, variadic_common_type_oid};
 use super::plan::{LeafScope, PlannerScope, TypeScope};
+use crate::catalog::Collation;
 use crate::catalog::{DEFAULT_SEARCH_PATH, Schema};
 use crate::types::{ColumnDesc, TypeOid, Value};
 use crate::{Error, Result};
@@ -2184,6 +2185,13 @@ pub enum BinaryOp {
     /// as the column name and the rendering. Appended for postcard-discriminant
     /// stability.
     PowFn,
+    /// `left COLLATE name`, the collation's name a string literal on the right: the left
+    /// operand unchanged, since every collation the parser takes is the bytes' order
+    /// ([`Collation`]). A node rather than nothing, so that it
+    /// is still an expression where a bare column or ordinal would mean something else,
+    /// and a type with no collation is refused. Appended for postcard-discriminant
+    /// stability.
+    Collate,
 }
 
 impl BinaryOp {
@@ -4641,6 +4649,10 @@ pub fn binary_op_result_type(
         BinaryOp::Containment | BinaryOp::ContainedBy => Some(TypeOid::Bool),
         // `ts AT TIME ZONE 'UTC'` yields a timestamp; `to_char` yields text.
         BinaryOp::AtTimeZone => Some(TypeOid::Timestamp),
+        // Over an untyped literal or `$N` it is `text`. 18.7 leaves it unknown and converts it
+        // beneath the node, which no reader of an unknown here does; typed, a sibling of
+        // another type refuses it rather than taking it unconverted.
+        BinaryOp::Collate => lt.or(Some(TypeOid::Text)),
         BinaryOp::ToChar => Some(TypeOid::Text),
     }
 }
@@ -4876,6 +4888,30 @@ impl Expr {
         }
     }
 
+    /// `left COLLATE collation` ([`BinaryOp::Collate`]).
+    #[must_use]
+    pub fn collate(left: Box<Self>, collation: Collation) -> Self {
+        Self::BinaryOp {
+            left,
+            op: BinaryOp::Collate,
+            right: Box::new(Self::Literal(Literal::String(collation.name().to_string()))),
+        }
+    }
+
+    /// This expression without the `COLLATE` around it, for a position where it only
+    /// names an order the key already has.
+    #[must_use]
+    pub fn without_collate(self) -> Self {
+        match self {
+            Self::BinaryOp {
+                left,
+                op: BinaryOp::Collate,
+                ..
+            } => left.without_collate(),
+            other => other,
+        }
+    }
+
     /// Get the output column name for this expression.
     #[expect(
         clippy::match_same_arms,
@@ -4896,6 +4932,12 @@ impl Expr {
                 op: BinaryOp::AtTimeZone,
                 ..
             } => "timezone".to_string(),
+            // `COLLATE` is transparent: the operand's name stands.
+            Self::BinaryOp {
+                left,
+                op: BinaryOp::Collate,
+                ..
+            } => left.output_name(),
             // `mod(…)` / `power(…)` / `pow(…)` are named after the function written.
             Self::BinaryOp { op, .. } if op.call_name().is_some() => {
                 op.call_name().unwrap_or("?column?").to_string()
@@ -6100,6 +6142,7 @@ mod postcard_layout {
                 (39, BinaryOp::ModFn),
                 (40, BinaryOp::PowerFn),
                 (41, BinaryOp::PowFn),
+                (42, BinaryOp::Collate),
             ],
         );
 
@@ -6341,7 +6384,8 @@ mod postcard_layout {
                 | BinaryOp::NotRegexMatch
                 | BinaryOp::ModFn
                 | BinaryOp::PowerFn
-                | BinaryOp::PowFn => (),
+                | BinaryOp::PowFn
+                | BinaryOp::Collate => (),
             }
         }
         fn _value(v: &Value) {

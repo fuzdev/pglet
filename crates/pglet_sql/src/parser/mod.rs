@@ -492,9 +492,8 @@ struct Parser<'a> {
     /// **`COLLATE` is on the list and is not this mode's to enforce.** In a column
     /// definition it is a `ColConstraint` element beside the `DEFAULT`, not part of the
     /// default's expression, so `DEFAULT 'x' COLLATE "C"` is *accepted* on 18.6 (its
-    /// `column_default` reads `'x'::text`). pglet answers `42601` — to that and to the
-    /// bare `v TEXT COLLATE "C"` alike, which is the control identifying it as the
-    /// engine's pre-existing no-`COLLATE` gap rather than a `b_expr` verdict.
+    /// `column_default` reads `'x'::text`). The mode stops the operator loop there, and
+    /// `parse_column` reads the clause.
     ///
     /// **A binding-power threshold cannot express that, which is why this is a
     /// flag.** The excluded predicate band (`BP_PRED`) and `AT TIME ZONE` (`BP_AT`)

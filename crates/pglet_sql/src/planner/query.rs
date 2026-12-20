@@ -5097,6 +5097,7 @@ mod group_by_tests {
             numeric_typmod: None,
             varchar_length: None,
             temporal_precision: None,
+            collation: None,
             identity: None,
         };
         let mut schema = Schema::new();

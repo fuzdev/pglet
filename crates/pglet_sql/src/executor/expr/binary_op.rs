@@ -12,8 +12,10 @@ use super::eval::option_to_value;
 use super::json_ops::{
     containment, eval_json_exists, eval_json_exists_any_all, eval_json_get, eval_json_path_get,
 };
-use crate::planner::{BinaryOp, BoolContext, ResolvedType, comparison_legality, comparison_symbol};
-use crate::types::{Infinite, Value};
+use crate::planner::{
+    BinaryOp, BoolContext, ResolvedType, comparison_legality, comparison_symbol, is_collatable,
+};
+use crate::types::{Infinite, Value, type_oid_display_name};
 use crate::{Error, Result};
 use std::cmp::Ordering;
 
@@ -179,6 +181,14 @@ pub fn eval_binary_op_ordered(
         BinaryOp::Containment => containment(left, right, "@>"),
         BinaryOp::ContainedBy => containment(right, left, "<@"),
         BinaryOp::AtTimeZone => eval_at_time_zone(left, right),
+        // The plan-time rule (`collate_legality`) sees a column or a literal; a computed
+        // operand's type is its value's.
+        BinaryOp::Collate => match left.type_oid() {
+            Some(oid) if !is_collatable(oid) => Err(Error::CollationsNotSupported(
+                type_oid_display_name(oid).to_string(),
+            )),
+            _ => Ok(left.clone()),
+        },
         BinaryOp::ToChar => eval_to_char(left, right),
         // Null-safe comparison: ALWAYS a concrete boolean, never NULL. Both NULL
         // are "not distinct"; exactly one NULL is "distinct"; otherwise defer to

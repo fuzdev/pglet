@@ -11,6 +11,7 @@
 //! left-associative and binds tighter than `* / %`;
 //! unary minus binds tighter than `^` (`-2^2` is `(-2)^2`), all matching Postgres.
 
+use crate::catalog::Collation;
 use crate::lexer::{Keyword, PgClass, Token, TokenKind};
 use crate::planner::{
     BinaryOp, BoolTest, CorrelationFact, Expr, Literal, SetQuantifier, SqlValueFunction,
@@ -44,6 +45,8 @@ const BP_MUL: u8 = 18;
 const BP_POW: u8 = 19;
 /// `AT TIME ZONE` — a high-binding postfix shift.
 const BP_AT: u8 = 20;
+/// `COLLATE` — postfix, between `AT TIME ZONE` and unary minus, as `gram.y` orders them.
+const BP_COLLATE: u8 = 21;
 /// Unary `-`/`+` bind tighter than every binary operator.
 const BP_UNARY: u8 = 22;
 /// `::` cast binds tightest of all (postfix).
@@ -249,6 +252,13 @@ impl Parser<'_> {
             // and the caller reports the syntax error 18.6 reports.
             if !self.b_expr && BP_AT >= min_bp && self.ts.at_kw(Keyword::At) {
                 chain.wrap(|left| self.parse_at_time_zone(left))?;
+                continue;
+            }
+            // `COLLATE name` — postfix, and not `b_expr`'s: after a column's `DEFAULT` it
+            // is the column's own clause.
+            if !self.b_expr && BP_COLLATE >= min_bp && self.ts.eat_kw(Keyword::Collate)? {
+                let collation = self.parse_expr_collation()?;
+                chain.wrap(|left| Ok(Expr::collate(left, collation)))?;
                 continue;
             }
             // `IS [NOT] NULL` / `IS [NOT] DISTINCT FROM …` — postfix. `b_expr` keeps
@@ -1071,6 +1081,21 @@ impl Parser<'_> {
             op,
             right: Box::new(pattern),
         })
+    }
+
+    /// The collation an expression's `COLLATE` names. Its own function, so that the name
+    /// is not held in the operator loop's frame, which every level of nesting pays for.
+    fn parse_expr_collation(&mut self) -> Result<Collation> {
+        Collation::from_name(&self.parse_collation_name()?)
+    }
+
+    /// Parse the name after `COLLATE`, a `pg_catalog` qualifier dropped and any other kept.
+    pub(super) fn parse_collation_name(&mut self) -> Result<String> {
+        let mut parts = self.parse_dotted_name()?;
+        if parts.len() == 2 && parts[0] == "pg_catalog" {
+            parts.remove(0);
+        }
+        Ok(parts.join("."))
     }
 
     /// Parse `AT TIME ZONE zone` applied to `left` (`TIME`/`ZONE` are contextual

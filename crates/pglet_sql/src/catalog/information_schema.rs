@@ -107,6 +107,10 @@ impl<'a> InformationSchema<'a> {
                     numeric_precision_radix(col),      // numeric_precision_radix
                     numeric_scale(col),                // numeric_scale
                     datetime_precision(col),           // datetime_precision
+                    collation_field(col, "pglet"),     // collation_catalog
+                    collation_field(col, "pg_catalog"), // collation_schema
+                    col.collation
+                        .map_or(Value::Null, |c| Value::Text(c.name().into())), // collation_name
                     Value::Text(udt_name(col)),        // udt_name
                     Value::Text(if col.identity.is_some() { "YES" } else { "NO" }.into()), // is_identity
                     match col.identity {
@@ -644,6 +648,12 @@ fn udt_name(col: &Column) -> String {
         return name.clone();
     }
     crate::types::type_oid_pg_name(col.type_oid).to_string()
+}
+
+/// `value` for a column that declares a collation, else NULL.
+fn collation_field(col: &Column, value: &str) -> Value {
+    col.collation
+        .map_or(Value::Null, |_| Value::Text(value.into()))
 }
 
 /// `information_schema.columns.character_maximum_length` — the declared `n` of a

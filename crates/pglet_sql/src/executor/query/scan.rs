@@ -1146,6 +1146,7 @@ mod scope_tests {
                     numeric_typmod: None,
                     varchar_length: None,
                     temporal_precision: None,
+                    collation: None,
                     identity: None,
                 })
                 .collect();
@@ -1318,6 +1319,7 @@ mod tests {
                 numeric_typmod: None,
                 varchar_length: None,
                 temporal_precision: None,
+                collation: None,
                 identity: None,
             }],
         }
@@ -1467,6 +1469,7 @@ mod virtual_scan_tests {
             numeric_typmod: None,
             varchar_length: None,
             temporal_precision: None,
+            collation: None,
             identity: None,
         }
     }
@@ -1817,6 +1820,7 @@ mod enum_key_fallback_tests {
                 numeric_typmod: None,
                 varchar_length: None,
                 temporal_precision: None,
+                collation: None,
                 identity: None,
             }],
         }
@@ -2033,6 +2037,7 @@ mod dml_probe_order_tests {
                 numeric_typmod: None,
                 varchar_length: None,
                 temporal_precision: None,
+                collation: None,
                 identity: None,
             }],
         };

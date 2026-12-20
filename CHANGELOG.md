@@ -66,6 +66,10 @@ released version under a fresh `## Unreleased` declaring a patch.
   (each emptied page stayed for good, and every later write copied a path as deep)
 - perf: an index over long values that differ early keeps a shallow tree, its pages divided by
   the shortest value that separates them rather than by whole values
+- feat: `COLLATE "C"`, `"POSIX"`, `ucs_basic` and `"default"` on a column, in an expression,
+  and on an index or `ON CONFLICT` key (was `42601`); a column keeps its collation in a dump
+  and in `information_schema.columns`, which gains the three collation columns; any other
+  collation is `42704`
 - fix: a declared constraint name a `NOT NULL` already holds is `42710` at `ADD CONSTRAINT`,
   `RENAME CONSTRAINT`, an index rename, `ADD COLUMN` and `CREATE TABLE` (was accepted)
 - fix: a `$N` held only by a `WITH` query nothing reads is counted and typed from its cast,

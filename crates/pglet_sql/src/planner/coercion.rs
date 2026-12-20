@@ -21,10 +21,10 @@ use super::expr::{
 };
 use super::legality::{
     aggregate_legality, assignment_legality, branch_unification_legality, check_boolean_operand,
-    comparison_legality, comparison_symbol, concat_legality, containment_legality,
-    containment_symbol, json_get_legality, json_operator_legality, json_operator_symbol,
-    like_legality, like_symbol, regex_legality, regex_symbol, starts_with_legality,
-    unnest_legality,
+    collate_legality, comparison_legality, comparison_symbol, concat_legality,
+    containment_legality, containment_symbol, json_get_legality, json_operator_legality,
+    json_operator_symbol, like_legality, like_symbol, regex_legality, regex_symbol,
+    starts_with_legality, unnest_legality,
 };
 use super::plan::{LeafScope, Plan, PlannerScope, TypeScope, expr_relations_resolvable};
 use super::query::{collect_referenced_columns, contains_aggregate};
@@ -3717,6 +3717,9 @@ fn check_expr_node_semantics(expr: &Expr, scope: &ColumnScope, schema: &Schema) 
                         json_operator_legality(ty(left), ty(right), symbol, array)?;
                     }
                     BinaryOp::StartsWith => starts_with_legality(ty(left), ty(right))?,
+                    BinaryOp::Collate => {
+                        collate_legality(operand_pair(left, right, scope, schema).0.as_ref())?;
+                    }
                     _ => {}
                 }
             }
@@ -4428,6 +4431,20 @@ fn branch_type_in(
         // A typmod'd cast is concrete at its target type (like a plain cast) — so a
         // `COALESCE(x::numeric(4,1), 0)` branch unifies the `0` to numeric.
         Expr::CastTypmod { type_oid, .. } => Some(*type_oid),
+        // A `COLLATE` is its operand's type, and `text` over an unknown one
+        // (`binary_op_result_type`): left untyped, `CASE … THEN '9' COLLATE "C" ELSE n + 0
+        // END` was neither converted nor refused, and sorted its integers as text.
+        Expr::BinaryOp {
+            left,
+            op: BinaryOp::Collate,
+            ..
+        } => {
+            if is_unknown_branch(left) {
+                Some(TypeOid::Text)
+            } else {
+                recurse(left)
+            }
+        }
         // A small int constant types as `int4` (else `int8`) — PG constant typing, so
         // `CASE WHEN 1=1 THEN 1 ELSE 'x' END` reports "integer" (not "bigint").
         Expr::Literal(Literal::Int(n)) => Some(int_literal_type(*n)),

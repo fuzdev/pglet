@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "42704",
+    "message": "collation \"c\" for encoding \"UTF8\" does not exist"
+  }
+}

@@ -1554,6 +1554,12 @@ impl Inference {
                             self.record(*index, t, PRIO_CONTEXT);
                         }
                     }
+                } else if matches!(op, BinaryOp::Collate) {
+                    // `$1 COLLATE "C"` is `text`, as a literal there is
+                    // (`binary_op_result_type`).
+                    if let Expr::Parameter { index } = left.as_ref() {
+                        self.record(*index, TypeOid::Text, PRIO_CONTEXT);
+                    }
                 } else if matches!(op, BinaryOp::Concat) {
                     // `text || text`: a parameter operand of string concatenation is
                     // text, regardless of the other operand (the spine's `LIKE $1 ||

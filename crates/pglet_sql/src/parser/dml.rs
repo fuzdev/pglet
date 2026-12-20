@@ -351,7 +351,7 @@ impl Parser<'_> {
         // against every unique constraint).
         let target = if self.ts.at(&TokenKind::LParen) {
             self.ts.bump()?;
-            let keys = self.comma_list(|p| p.parse_expr_bp(0))?;
+            let keys = self.comma_list(|p| p.parse_expr_bp(0).map(Expr::without_collate))?;
             self.ts.expect(&TokenKind::RParen)?;
             let predicate = if self.ts.eat_kw(Keyword::Where)? {
                 Some(self.parse_expr_bp(0)?)

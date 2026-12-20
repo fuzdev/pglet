@@ -723,6 +723,16 @@ pub enum Error {
     #[error("extension \"{0}\" does not exist")]
     UndefinedExtension(String),
 
+    /// `COLLATE <name>` for a collation pglet does not have, which is every one whose
+    /// order is not the bytes'. Postgres raises SQLSTATE `42704` for a name it lacks.
+    #[error("collation \"{0}\" for encoding \"UTF8\" does not exist")]
+    UndefinedCollation(String),
+
+    /// `COLLATE` over a type that has no order of strings. Postgres raises SQLSTATE
+    /// `42804` (`datatype_mismatch`).
+    #[error("collations are not supported by type {0}")]
+    CollationsNotSupported(String),
+
     #[error("execution error: {0}")]
     Execution(String),
 
@@ -2103,6 +2113,8 @@ impl Error {
             Self::DuplicateType(_) | Self::RelationTypeAlreadyExists(_) => "42710", // duplicate_object
             Self::ExtensionNotAvailable(_) => "0A000", // feature_not_supported
             Self::UndefinedExtension(_) => "42704",    // undefined_object
+            Self::UndefinedCollation(_) => "42704",    // undefined_object
+            Self::CollationsNotSupported(_) => "42804", // datatype_mismatch
             Self::Execution(_) => "22000",
             Self::WriteRefused { disk_full, .. }
             | Self::DurableWriteFailed { disk_full, .. }

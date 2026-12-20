@@ -169,6 +169,7 @@ fn on_conflict_do_update_always_identity_fails_loud() {
         numeric_typmod: None,
         varchar_length: None,
         temporal_precision: None,
+        collation: None,
         identity,
     };
     schema.create_table(Table {
@@ -2375,6 +2376,7 @@ fn default_values_lowers_to_its_values_twin_plan() {
         numeric_typmod: None,
         varchar_length: None,
         temporal_precision: None,
+        collation: None,
         identity: None,
     };
     schema.create_table(Table {

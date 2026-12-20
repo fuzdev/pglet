@@ -3069,6 +3069,7 @@ mod join_tests {
             numeric_typmod: None,
             varchar_length: None,
             temporal_precision: None,
+            collation: None,
             identity: None,
         };
         let table = |name: &str, cols: Vec<Column>, oid| Table {

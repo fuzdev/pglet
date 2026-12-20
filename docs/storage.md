@@ -1065,13 +1065,13 @@ guard it). The ledger:
   migrated, as every superseded magic is.
 - `PGMX` / v32 — **current**: a `jsonb` GIN token over an object key or string past 125
   bytes holds its hash, as 18.6's `jsonb_ops` does ([arrays.md](arrays.md) §
-  GIN-accelerated `@>`), where a v31 build wrote the text whole. The shape is unchanged
-  and a v31 store decodes cleanly, but an `@>` probe for a long string would look under
-  the hash and answer no row.
+  GIN-accelerated `@>`), where a v31 build wrote the text whole, and an `@>` probe for a
+  long string would look under the hash and answer no row. A **shape** bump too: the
+  catalog `Column` gained `collation` ([ddl.md](ddl.md) § `COLLATE`).
 
 **Which bumps moved meaning.** The meaning-moved bumps, where the postcard *shape* is
 unchanged so an old row decodes cleanly and compares wrong, are `PGMD`, `PGMH`, `PGMK`,
-`PGML`, `PGMM`, `PGMP`, `PGMU`, `PGMV` and `PGMX`. Each of those entries says so, and the rest
+`PGML`, `PGMM`, `PGMP`, `PGMU` and `PGMV`. Each of those entries says so, and the rest
 name the field, type or page format they changed. The **refusal** doesn't depend on the
 classification. `STALE_MAGICS` lists every superseded magic (`PGMT` v1 through `PGMW`
 v31), and its guard derives that expectation from `META_MAGIC` instead of from the

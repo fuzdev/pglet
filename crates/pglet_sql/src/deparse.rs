@@ -1240,6 +1240,8 @@ fn binary_operand_wants(
     // all-unknown default for the operators that have one.
     match mode {
         RenderMode::Portable => (None, None),
+        // The right operand is a name, not a value.
+        RenderMode::Catalog(_) if op == BinaryOp::Collate => (Some(TypeOid::Text), None),
         RenderMode::Catalog(scope) => {
             let lt = operand_type(left, scope);
             let rt = operand_type(right, scope);
@@ -1259,6 +1261,13 @@ fn render_binary_tail(op: BinaryOp, l: &str, r: &str, mode: RenderMode<'_>) -> R
     // variant, which the dump's round-trip invariant needs.
     if let (BinaryOp::IsNotDistinctFrom, RenderMode::Catalog(_)) = (op, mode) {
         return Ok(format!("(NOT ({l} IS DISTINCT FROM {r}))"));
+    }
+    if op == BinaryOp::Collate {
+        // The name is held, and so rendered, as a string literal.
+        return Ok(format!(
+            "({l} COLLATE {})",
+            quote_ident(r.trim_matches('\''))
+        ));
     }
     Ok(match binary_op_sql_mode(op, mode) {
         Some(sym) => format!("({l} {sym} {r})"),
@@ -1383,6 +1392,7 @@ pub const fn binary_op_sql(op: BinaryOp) -> Option<&'static str> {
         BinaryOp::Containment => "@>",
         BinaryOp::ContainedBy => "<@",
         BinaryOp::AtTimeZone => "AT TIME ZONE",
+        BinaryOp::Collate => "COLLATE",
         BinaryOp::IsDistinctFrom => "IS DISTINCT FROM",
         BinaryOp::IsNotDistinctFrom => "IS NOT DISTINCT FROM",
         BinaryOp::StartsWith

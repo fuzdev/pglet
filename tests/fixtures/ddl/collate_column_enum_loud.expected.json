@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "42804",
+    "message": "collations are not supported by type mood"
+  }
+}

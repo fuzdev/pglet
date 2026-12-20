@@ -598,6 +598,9 @@ fn emit_create_table(table: &Table) -> Result<String> {
     let lines = table.columns.len() + inline_checks.len();
     for (i, col) in table.columns.iter().enumerate() {
         let mut line = format!("    {} {}", quote_ident(&col.name), column_type_sql(col)?);
+        if let Some(collation) = col.collation {
+            let _ = write!(line, " COLLATE \"{}\"", collation.name());
+        }
         if !col.nullable {
             line.push_str(" NOT NULL");
         }
@@ -1387,6 +1390,43 @@ ALTER TABLE t ADD CONSTRAINT t_pkey PRIMARY KEY (id);
             "{dump}"
         );
         assert!(!dump.contains("t_pkey"), "{dump}");
+    }
+
+    /// A column's collation rides the dump, or PostgreSQL would sort the restored column by
+    /// its database's locale; `"default"` names that locale, so it is not written.
+    #[test]
+    fn a_columns_collation_round_trips_through_the_dump() {
+        let db = db_with(&[
+            "CREATE TABLE t (a TEXT COLLATE \"C\" NOT NULL, b VARCHAR(5) COLLATE \"POSIX\", \
+             c TEXT COLLATE ucs_basic DEFAULT 'x', d TEXT COLLATE \"default\", \
+             CHECK (d COLLATE \"C\" < 'b'))",
+        ]);
+        let dump = dump_sql(db.schema(), db.storage()).unwrap();
+        for line in [
+            "a text COLLATE \"C\" NOT NULL",
+            "b varchar(5) COLLATE \"POSIX\"",
+            "c text COLLATE \"ucs_basic\" DEFAULT 'x'",
+            "(d COLLATE \"C\")",
+        ] {
+            assert!(dump.contains(line), "{line}: {dump}");
+        }
+        assert!(!dump.contains("default\""), "{dump}");
+        // The table has no rows: its `COPY` block, through its `\.`, is dropped.
+        let ddl: String = dump
+            .lines()
+            .filter(|line| !line.starts_with("COPY ") && *line != "\\.")
+            .flat_map(|line| [line, "\n"])
+            .collect();
+        let statements: Vec<&str> = ddl
+            .split(";\n")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        let restored = db_with(&statements);
+        assert_eq!(
+            dump_sql(restored.schema(), restored.storage()).unwrap(),
+            dump
+        );
     }
 
     #[test]

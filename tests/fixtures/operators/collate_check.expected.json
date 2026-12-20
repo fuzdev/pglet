@@ -1,0 +1,8 @@
+{
+  "rows": [
+    {
+      "def": "CHECK ((((v COLLATE \"C\") > 'a'::text) AND (v < ('z'::text COLLATE \"POSIX\"))))"
+    }
+  ],
+  "rowCount": 1
+}

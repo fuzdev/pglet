@@ -1308,7 +1308,9 @@ pub enum Plan {
     /// Add a column to a table.
     AlterTableAddColumn {
         table: String,
-        column: ColumnDef,
+        /// Boxed: inline it would be the widest field of any variant, and every frame
+        /// holding a `Plan` pays for that (`crate::depth`).
+        column: Box<ColumnDef>,
         /// A single-column inline `REFERENCES parent(col) [ON DELETE action]` on the
         /// added column, captured the same way `CREATE TABLE` captures an inline FK
         /// (see `parser::ddl`'s `parse_alter_table_add` / `parse_inline_references`). `None`
@@ -2753,6 +2755,9 @@ pub struct ColumnDef {
     /// set — a `SERIAL` / identity column's `nextval` default is completed at execute
     /// time, once its sequence has a name.
     pub default: Option<ColumnDefault>,
+    /// The declared `COLLATE`'s name, resolved beside the type and after it: an
+    /// `IF NOT EXISTS` that skips never reads it.
+    pub collation: Option<String>,
     /// `true` for a `SERIAL` or `GENERATED … AS IDENTITY` column: the engine supplies
     /// the `nextval` default over a sequence **it** names.
     ///

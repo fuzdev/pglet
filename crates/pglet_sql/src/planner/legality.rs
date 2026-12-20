@@ -644,6 +644,28 @@ pub fn starts_with_legality(left: Option<TypeOid>, right: Option<TypeOid>) -> Re
     }
 }
 
+/// `expr COLLATE name`: the operand is a string, or an array of them.
+///
+/// # Errors
+///
+/// [`Error::CollationsNotSupported`] for any other known type, an enum included.
+pub fn collate_legality(operand: Option<&ResolvedType>) -> Result<()> {
+    match operand {
+        Some(t) if t.enum_type.name().is_some() || !is_collatable(t.oid) => {
+            Err(Error::CollationsNotSupported(t.display_name()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Whether the type has a collation: the string types and their arrays.
+pub fn is_collatable(oid: TypeOid) -> bool {
+    matches!(
+        oid.array_element().unwrap_or(oid),
+        TypeOid::Text | TypeOid::Varchar | TypeOid::Name
+    )
+}
+
 /// `json -> key` / `json ->> key`.
 ///
 /// Postgres registers exactly `(jsonb, text)` and `(jsonb, integer)`, so an `int2`
@@ -1266,6 +1288,7 @@ pub fn check_expr_node_operand_types(
                         json_operator_legality(ty(left), ty(right), symbol, array)?;
                     }
                     BinaryOp::StartsWith => starts_with_legality(ty(left), ty(right))?,
+                    BinaryOp::Collate => collate_legality(rty(left).as_ref())?,
                     _ => {}
                 }
             }

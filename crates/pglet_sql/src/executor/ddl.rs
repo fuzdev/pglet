@@ -5,14 +5,15 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::catalog::{
-    CheckConstraint, Column, ColumnDefault, ConstraintEntryKind, ConstraintKind, EnumType,
-    ForeignKey, IdentityGeneration, Index, IndexKey, Schema, Sequence, SequenceOwner, Table,
-    Uniqueness, is_system_column_name, make_object_name,
+    CheckConstraint, Collation, Column, ColumnDefault, ConstraintEntryKind, ConstraintKind,
+    EnumType, ForeignKey, IdentityGeneration, Index, IndexKey, Schema, Sequence, SequenceOwner,
+    Table, Uniqueness, is_system_column_name, make_object_name,
 };
 use crate::planner::{
-    AddConstraint, AlterRelationForm, BoolContext, CheckConstraintDef, DropConstraintAction, Expr,
-    ForeignKeyDef, PlannerScope, SequenceOwnerSpec, SequenceRestart, UniqueConstraint,
-    branch_unification_legality, check_boolean_operand, check_expr_node_operand_types,
+    AddConstraint, AlterRelationForm, BoolContext, CheckConstraintDef, ColumnDef,
+    DropConstraintAction, Expr, ForeignKeyDef, PlannerScope, SequenceOwnerSpec, SequenceRestart,
+    UniqueConstraint, branch_unification_legality, check_boolean_operand,
+    check_expr_node_operand_types, is_collatable,
 };
 use crate::types::Value;
 use crate::{Error, RelationKind, Result, WrongTypeRoute};
@@ -30,11 +31,32 @@ use super::helpers::{
     DropResolution, drop_skip_notice, generate_object_oid, get_table_or_err, next_object_oid,
     resolve_relation_for_drop,
 };
-use super::type_resolution::resolve_column_type;
+use super::type_resolution::{ResolvedColumnType, resolve_column_type};
 use super::types::{
     IndexMethod, IndexSpec, QueryResult, RowId, index_method_for, index_spec_from_catalog,
 };
-use crate::types::TypeOid;
+use crate::types::{TypeOid, type_oid_display_name};
+
+/// The collation a column keeps: the one its `COLLATE` names, `None` for none or
+/// `"default"`. An unknown name is `42704`, and a type with no collation, an enum's
+/// included, `42804`.
+fn resolve_column_collation(
+    column: &ColumnDef,
+    rt: &ResolvedColumnType,
+) -> Result<Option<Collation>> {
+    let Some(name) = &column.collation else {
+        return Ok(None);
+    };
+    let collation = Collation::from_name(name)?;
+    if rt.enum_type.is_some() || !is_collatable(rt.type_oid) {
+        return Err(Error::CollationsNotSupported(
+            rt.enum_type
+                .clone()
+                .unwrap_or_else(|| type_oid_display_name(rt.type_oid).to_string()),
+        ));
+    }
+    Ok(Some(collation).filter(|c| *c != Collation::Default))
+}
 
 /// Reject a `GENERATED … AS IDENTITY` column whose type isn't an integer. Postgres
 /// backs an identity column with an implicit sequence, so it restricts the type to
@@ -1342,7 +1364,7 @@ pub fn execute_create_table<S: Storage>(
     schema: &mut Schema,
     storage: &mut S,
     name: &str,
-    columns: &[crate::planner::ColumnDef],
+    columns: &[ColumnDef],
     checks: &[CheckConstraintDef],
     unique_constraints: &[UniqueConstraint],
     foreign_keys: &[ForeignKeyDef],
@@ -1381,6 +1403,7 @@ pub fn execute_create_table<S: Storage>(
             if c.identity.is_some() {
                 ensure_identity_integer(rt.type_oid)?;
             }
+            let collation = resolve_column_collation(c, &rt)?;
             Ok(Column {
                 name: c.name.clone(),
                 type_oid: rt.type_oid,
@@ -1391,6 +1414,7 @@ pub fn execute_create_table<S: Storage>(
                 numeric_typmod: rt.numeric_typmod,
                 varchar_length: rt.varchar_length,
                 temporal_precision: rt.temporal_precision,
+                collation,
                 identity: c.identity,
             })
         })
@@ -3347,7 +3371,7 @@ pub fn execute_alter_table_add_column<S: Storage>(
     schema: &mut Schema,
     storage: &mut S,
     table_name: &str,
-    column: &crate::planner::ColumnDef,
+    column: &ColumnDef,
     foreign_key: Option<&ForeignKeyDef>,
     column_uniques: &[UniqueConstraint],
     checks: &[CheckConstraintDef],
@@ -3410,6 +3434,7 @@ pub fn execute_alter_table_add_column<S: Storage>(
     if column.identity.is_some() {
         ensure_identity_integer(rt.type_oid)?;
     }
+    let collation = resolve_column_collation(column, &rt)?;
 
     // The default is cooked here, right behind the gates it loses to on this route —
     // the relation, then the column name, then the declared type, in that order — and
@@ -3437,6 +3462,7 @@ pub fn execute_alter_table_add_column<S: Storage>(
             numeric_typmod: rt.numeric_typmod,
             varchar_length: rt.varchar_length,
             temporal_precision: rt.temporal_precision,
+            collation,
             identity: column.identity,
         };
         cook_column_default(default, &probe_column, DefaultTiming::Eager, schema)?;
@@ -3510,6 +3536,7 @@ pub fn execute_alter_table_add_column<S: Storage>(
             numeric_typmod: rt.numeric_typmod,
             varchar_length: rt.varchar_length,
             temporal_precision: rt.temporal_precision,
+            collation,
             identity: column.identity,
         }
     };
@@ -6755,6 +6782,7 @@ mod mint_tests {
             numeric_typmod: None,
             varchar_length: None,
             temporal_precision: None,
+            collation: None,
             identity: None,
         }
     }

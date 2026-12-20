@@ -339,6 +339,7 @@ inside a table.
 | 341 | a `$N` operand of an arithmetic operator beside an operand nesting more than six operators, or in a pair 18.7 refuses at `Parse` — two unknown operands (`$1 + $2`), `date + $1`, `float8 % $1`, `$1 / interval` | untyped (`ParameterDescription` OID `0`), refused at execute: `42804 operator + requires numeric operands`, `42883` for the `%` | the deep operand's type; `42725 operator is not unique` (`42883` for `%` and `/`) at `Parse` | loud — another code, at another step | — none; the harness binds with the OIDs the server reports | types a parameter across an arithmetic operator |
 | ~~345~~ | **closed** — a `$N` only a read-only `WITH` query the statement never reads holds — `WITH x AS (SELECT $1::jsonb AS a) SELECT 1` | was not counted (native `08P01` at `Bind`; the wasm binding refusing an object or array); now counted and typed from the query | counted and typed from the CTE (`{jsonb}`), the value read through that type | closed | `params/unread_cte_param_*`; `pglet_wasm_test.ts`'s unread-`WITH` test | counted no parameter of an unread `WITH` query |
 | 346 | a commit on the file store while the free list is long — after a `DROP TABLE` or `DELETE` that freed many pages | every commit rewrites the whole list: an unrelated insert took 70 µs before 400 rows of a 2.3 KB indexed value, and 896 µs after their table was dropped | not the oracle's to answer — time, not rows | silent — time, not data | — none | rewrites the whole free list |
+| 347 | `COLLATE` where 18.7 refuses or answers more: two collations in one comparison, an index or `ON CONFLICT` key's, an untyped literal under it, an unknown name beside another error, `pg_get_indexdef` | takes the first two; types the literal `text`; `42704` first; the index reads back without it | `42P21`; matches the index's collation; converts the literal; the other error | silent for what 18.7 refuses, loud for the rest | `ddl/collate_*` and `operators/collate_*` hold what agrees | no collation pass over an expression |
 | 184 | an operator 18.6 resolves and pglet implements nothing for — `1 & 1`, `5 # 3`, `1 \| 2`, `jsonb #- '{a}'`, `jsonb @? '$.a'`, `@@`, prefix `~ 5`, `<->`, and `U&"x"`, whose `&` is now an operator rather than a name | `42883 operator does not exist: <left> <op> <right>`, at the statement's analysis | the operator's answer (`1`, `6`, `3`, `{}`, `t`, `t`, `-6`, `1.41…`) — and for `U&"x"` the identifier `x` | loud — an error where 18.6 answers | `operators/generic_operator_*.sql` (the refusal, its message, the prefix form and the trailing-sign rules) | operator pglet implements nothing for |
 | ~~58~~ | **closed** — a `sum`/`min`/`max` whose argument the executor walk types `text`, over a FROM whose relations are **all zero-column**, and any aggregate over the column such a projection emits | **closed** — the simple leg declared `701` over a `text` value against `Describe`'s `25`, and an enclosing aggregate's gate read that guess, so `sum`/`avg` answered one NULL row | `25` on both legs; `42883 function sum(text) does not exist` for the enclosing aggregate | closed — the residual is not this arm's: `sum(NULL)`/`avg(NULL)` answer a NULL row against 18.6's `42725`; `sum('abc')` is `42883` | `select/zero_column_relation_aggregate_declared_types.sql` + `select/zero_column_relation_sum_over_text_loud.sql`, and `executor::walker_pins`'s merged cell C | A zero-column relation reached an arm recorded dead |
 | ~~59~~ | **closed** — `SELECT *` over a **zero-column relation** | the simple leg sent **no `RowDescription` and no `DataRow`s** under command tag `SELECT 2`; the extended leg answered `NoData` and then two zero-column `DataRow`s | an empty `RowDescription` (`fields=0`) plus two zero-column `DataRow`s, on **both** legs | closed — and with it the aborted-block `Describe` gate (`resultDesc != NULL`); the residual is rows 63 and 64, neither this rule's | `select/zero_column_relation_star.sql`, its **text** leg only, plus three raw-frame tests in `crates/pglet_server`'s `handlers::tests` the harness cannot reach | Closed: the zero-column result set is not described |
@@ -18903,7 +18904,7 @@ inside a table.
   `0A000`), datetime constructors (`make_*`/`age`/`OVERLAPS`), `to_char` on
   non-timestamp types,
   row-constructor comparison, `ANY/ALL(subquery)`, `SIMILAR TO`,
-  `BETWEEN SYMMETRIC`, `TABLE t`, `FETCH FIRST … ROWS ONLY`, `COLLATE`,
+  `BETWEEN SYMMETRIC`, `TABLE t`, `FETCH FIRST … ROWS ONLY`,
   `ARRAY(SELECT …)`, `B'…'`/`X'…'` bit-string literals, `MERGE`,
   `CREATE TABLE … AS SELECT`. The **SQL typed-constant grammar** and
   **`IS [NOT] TRUE/FALSE/UNKNOWN`** were members and are not any more
@@ -19361,15 +19362,11 @@ inside a table.
     and the four-rules accept matrix; `column_default_verdicts.rs`'s
     `an_unwritable_default_is_refused_at_ddl`, whose explicit-cast control is what
     separates the rule from the deletion, guards the cook's half.
-  - **Two members of the `b_expr` exclusion list are still open, and they are different
-    kinds of open.** `IS DISTINCT FROM` is `%nonassoc` in `gram.y` and pglet's loop chains
+  - **Two members of the `b_expr` exclusion list, one still open.** `IS DISTINCT FROM` is `%nonassoc` in `gram.y` and pglet's loop chains
     it, so `DEFAULT 5 IS DISTINCT FROM 4 IS DISTINCT FROM true` parses here and is
     `42601` there — a pre-existing property of the `IS` arm in every context, not of
-    that mode. `COLLATE` is on the list but is **not that mode's to enforce**:
-    `DEFAULT 'x' COLLATE "C"` is *accepted* on 18.6 (the `COLLATE` is a `ColConstraint`
-    element beside the `DEFAULT`, and `column_default` reads `'x'::text`), while pglet
-    answers `42601` to it and to the bare `v TEXT COLLATE "C"` alike — the engine's
-    no-`COLLATE` gap, with the bare spelling as the control that says so.
+    that mode. `COLLATE` is on the list and **closed**: `DEFAULT 'x' COLLATE "C"` is the
+    column's own clause beside the `DEFAULT`, accepted on both engines.
   - **Deparse divergences, all silent and all recorded rather than pinned.** The one
     `Expr` deparser (`pglet_sql::deparse`, shared by the dump and
     `information_schema.columns.column_default` — two renderings of one persisted shape
@@ -23225,3 +23222,24 @@ inside a table.
   and 896 µs after `DROP TABLE`, with about 81 000 pages free and the tree back to 2 levels.
   Writes that reuse the pages shorten the list. **Silent**, as time: no row is wrong. The
   in-memory store has no list to write. No guard.
+
+- **347 · pglet reads `COLLATE` for its name and keeps no collation pass over an expression.**
+  Every collation it takes is the order of the bytes, so none changes an order. What differs,
+  measured on 18.7:
+  - **Two collations.** `'a' COLLATE "C" < 'b' COLLATE "POSIX"` is `42P21` there and `t`
+    here, and so is a `UNION` of a `"C"` and a `"POSIX"` column. Silent.
+  - **A key's `COLLATE` is dropped as it is read.** Over an `integer` column it is `42804`
+    there and an index here, and a second one is `42601` there. `ON CONFLICT (v COLLATE
+    "C")` over a plain `UNIQUE (v)` is `42P10` there and arbitrates here. Silent. An index
+    reads back and dumps without its own `COLLATE`, so restored into PostgreSQL over a column
+    that declares none, it is in the database's order and no such arbiter matches it;
+    declare the collation on the column, which is kept.
+  - **An untyped literal or `$N` is `text` under it.** `id = '1' COLLATE "C"` over an integer,
+    a date or an enum, `CASE … THEN '9' COLLATE "C" ELSE n + 0 END`, and an insert of
+    `'10' COLLATE "C"` into an integer column answer there and are refused here. Loud.
+  - **A computed operand with no collation** (`count(*) COLLATE "C"`) is `42804` on both, but
+    here only once there is a value. Silent over no rows.
+  - **A collation other than the four is `42704`** even where 18.7 has it (`"en_US.utf8"`,
+    `pg_c_utf8`), and so is one in a schema that does not exist, `3F000` there. In an
+    expression or a key it is refused as it is read, ahead of a missing table's `42P01` or a
+    missing column's `42703`. Loud.

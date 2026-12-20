@@ -272,6 +272,45 @@ pub enum IdentityGeneration {
     ByDefault,
 }
 
+/// A collation a column or an expression may name: one whose order is the bytes'.
+///
+/// That is the only order pglet compares text in, so naming one changes no answer here; a
+/// column keeps it for what reads the catalog — a dump restored into PostgreSQL sorts as
+/// it did. Every other name is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Collation {
+    /// The database's own, which a column that names it does not keep.
+    Default,
+    C,
+    Posix,
+    UcsBasic,
+}
+
+impl Collation {
+    /// Its `pg_collation.collname`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::C => "C",
+            Self::Posix => "POSIX",
+            Self::UcsBasic => "ucs_basic",
+        }
+    }
+
+    /// The collation of this exact `collname`.
+    ///
+    /// # Errors
+    ///
+    /// `42704` for one pglet does not have.
+    pub fn from_name(name: &str) -> crate::Result<Self> {
+        [Self::Default, Self::C, Self::Posix, Self::UcsBasic]
+            .into_iter()
+            .find(|c| c.name() == name)
+            .ok_or_else(|| crate::Error::UndefinedCollation(name.to_string()))
+    }
+}
+
 /// A table-scoped `CHECK` constraint.
 ///
 /// The predicate is stored as the **parsed planner `Expr`** (converted once at
@@ -490,6 +529,11 @@ pub struct Column {
     /// `failed to deserialize schema: Hit the end of buffer, expected more data`.
     #[serde(default)]
     pub temporal_precision: Option<u8>,
+    /// The collation a `COLLATE` clause declared, `None` for the database's own. Changes
+    /// no comparison ([`Collation`]). Appended last, on the terms
+    /// [`Self::temporal_precision`] states.
+    #[serde(default)]
+    pub collation: Option<Collation>,
 }
 
 /// `VARHDRSZ` — the four bytes a `varlena` header costs, which `varchartypmodin` and
@@ -1780,6 +1824,7 @@ mod constraint_name_scopes {
                 numeric_typmod: None,
                 varchar_length: None,
                 temporal_precision: None,
+                collation: None,
                 identity: None,
             }],
             oid: 1,
@@ -2124,6 +2169,7 @@ mod type_modifier_spelling {
             varchar_length: None,
             identity: None,
             temporal_precision: None,
+            collation: None,
         }
     }
 

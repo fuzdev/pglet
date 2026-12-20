@@ -1047,14 +1047,33 @@ What makes the mode correct and not just stricter is that a `(` **resets** it to
 `parse_primary`, which covers the same set as the bracketing constructs, instead of
 a separate list of them that could fall behind.
 
-**`COLLATE` is on `b_expr`'s exclusion list, but this mode doesn't enforce it.**
-That's worth saying because the list invites the assumption. `DEFAULT 'x' COLLATE
-"C"` is **accepted** on 18.6 in the column-constraint position (checked;
-`column_default` reads `'x'::text`), because the `COLLATE` is its own
-`ColConstraint` element next to the `DEFAULT`, not part of its expression. pglet
-refuses it with `42601`, and the control shows which gap that is: the bare
-`v TEXT COLLATE "C"`, with no `DEFAULT` anywhere, gets the same refusal. It's the
-missing-`COLLATE` gap, not the grammar mode.
+**`COLLATE` is on `b_expr`'s exclusion list, and is still accepted after a `DEFAULT`.**
+In `DEFAULT 'x' COLLATE "C"` the `COLLATE` is its own `ColConstraint` element next to the
+`DEFAULT`, not part of its expression (`column_default` reads `'x'::text` on both
+engines). So the mode stops the default's expression there, and the column takes the
+clause.
+
+## `COLLATE`
+
+pglet compares text by its bytes, so it takes the collations that do the same: `"C"`,
+`"POSIX"`, `ucs_basic` and `"default"`, bare or qualified with `pg_catalog`. Naming one
+changes no order here. It makes one schema sort the same way on both engines, where
+PostgreSQL's database may use a locale: a key meant to sort by its bytes is
+`position text COLLATE "C"`. Any other name is `42704`, and a type with no collation
+refuses the clause with `42804`, as on 18.7; a computed operand's type is read from its
+value, so over no rows it isn't refused.
+
+- **A column** takes one `COLLATE`, anywhere among its constraints, and keeps it:
+  `information_schema.columns`' `collation_catalog`, `collation_schema` and
+  `collation_name` read it back (NULL for `"default"`), and a dump writes it.
+- **An expression** takes it: `ORDER BY v COLLATE "C"`, `v COLLATE "C" < $1`, a stored
+  `CHECK`. An untyped literal or `$N` under it is `text`, so `id = '1' COLLATE "C"` over an
+  integer `id` is refused, where 18.7 converts the literal. A condition on `v COLLATE "C"` reads the table rather than an index on
+  `v`.
+- **An index key or an `ON CONFLICT` key** takes it and drops it, since every index is in
+  the order of the bytes.
+
+Where pglet takes more than 18.7, or says less, is `EDGES.md` row 347.
 
 
 ## A column `DEFAULT` is an expression the executor cooks

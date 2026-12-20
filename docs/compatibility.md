@@ -1330,7 +1330,7 @@ and the table still writable. The constraint routes behave the same way (`docs/d
 `IMMUTABLE` (`now()`, `concat`, `timestamptz::text`) builds where 18.6 gives `42P17`
 (`EDGES.md` row 285).
 
-**Gaps (loud, checked):** `ON ONLY t`, a key's `COLLATE`, `INCLUDE (…)`, `WITH (…)` and
+**Gaps (loud, checked):** `ON ONLY t`, `INCLUDE (…)`, `WITH (…)` and
 `TABLESPACE` are `42601`. `USING hash` is `0A000`. An index named `if` is `42601`, because
 the word is read as the start of `IF NOT EXISTS`.
 

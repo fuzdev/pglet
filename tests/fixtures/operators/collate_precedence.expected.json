@@ -1,0 +1,10 @@
+{
+  "rows": [
+    {
+      "cast_after": "a",
+      "joined": "ab",
+      "n": true
+    }
+  ],
+  "rowCount": 1
+}

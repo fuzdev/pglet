@@ -195,6 +195,7 @@ mod tests {
             numeric_typmod: None,
             varchar_length: None,
             temporal_precision: None,
+            collation: None,
             identity: None,
         }
     }
