@@ -448,6 +448,8 @@ export const run_publish_command = async (
 		print('\ngating the shipped wasm size …');
 		await step('size gate (pkg-npm)', gro, [
 			'task',
+			// gro's binary grants a task no program by itself; the Node gro takes the flag too
+			'--allow-run=gzip',
 			'src/tasks/size.task.ts',
 			'--check',
 			'--wasm',
