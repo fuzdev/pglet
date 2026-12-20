@@ -9,7 +9,9 @@ requires `<level>` to repeat it and a non-empty section, then stamps the section
 released version under a fresh `## Unreleased` declaring a patch.
 
 ## Unreleased
-<!-- bump: minor -->
+<!-- bump: patch -->
+
+## 0.4.0
 
 - feat: `ALTER INDEX … RENAME TO` (was `42601`), and `ALTER TABLE … RENAME TO` over an index
   (was `42809`): a `PRIMARY KEY`'s or `UNIQUE`'s constraint takes the index's new name;
