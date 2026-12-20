@@ -25,6 +25,13 @@
  * declares no such tag, would make vitest throw on the filter, and the helper ships with
  * the tag's declaration.
  *
+ * A test that skips itself at runtime on pglet (`ctx.skip` after a `SELECT version()`
+ * check) passes on the other legs and is skipped on the pglet ones, so the legs would run
+ * different sets. fuz_app tags such a test `pglet-gap` (`PGLET_GAP_TAG`, imported from its
+ * `db_tags.ts`), and a shared file importing that name is admitted with `pglet_gap` set;
+ * every leg then drops the tag too. `leg_tags_filter` joins the negations for the tags the
+ * shared files use, so each is named only when the checkout declares it.
+ *
  * Any other single-driver binding in a four-leg file is refused — "shared" is a claim
  * about the tree, not about one run's legs. `create_describe_db` names each suite
  * `<name> (<factory.name>)`, so a single factory passed to it yields suites only that
@@ -49,7 +56,8 @@
  * inside a plain `describe`) names no `(<driver>)` suite, so no leg selects it and it is
  * not refused. The bench's `⚠ FAIRNESS` check is the backstop for what a static read of
  * one file cannot see — a `create_describe_db` reached through a helper module, a
- * hand-written `(<driver>)` name, a `postgres-only` suite tagged some other way.
+ * hand-written `(<driver>)` name, a `postgres-only` suite tagged some other way, a
+ * runtime skip on one leg without the `pglet-gap` tag.
  *
  * @module
  */
@@ -59,6 +67,15 @@ export const POSTGRES_ONLY_HELPER = 'create_describe_postgres_only';
 
 /** The vitest tag the helper's suites carry; every leg drops it when any file uses one. */
 export const POSTGRES_ONLY_TAG = 'postgres-only';
+
+/** fuz_app's name for the `pglet-gap` tag, recognized by its import from `db_tags.ts`. */
+export const PGLET_GAP_TAG_NAME = 'PGLET_GAP_TAG';
+
+/** The vitest tag on a test that skips itself on pglet; every leg drops it when any file uses one. */
+export const PGLET_GAP_TAG = 'pglet-gap';
+
+/** A braced import from fuz_app's tag module; group 1 holds the specifiers. */
+const TAGS_IMPORT = /import\s*\{([^}]*)\}\s*from\s*['"][^'"]*db_tags\.ts['"]/g;
 
 const FIXTURE_IMPORT = /import\s*\{([^}]*)\}\s*from\s*['"]([^'"]*db_fixture\.ts)['"]/g;
 /** A fixture module named anywhere, parsed by `FIXTURE_IMPORT` or not. */
@@ -105,8 +122,12 @@ const within = (spans: Array<[number, number]>, index: number): boolean =>
 	spans.some(([start, end]) => index >= start && index < end);
 
 export type DbTestVerdict =
-	/** `postgres_only`: the file also binds suites through `POSTGRES_ONLY_HELPER`. */
-	| {kind: 'shared'; postgres_only: boolean}
+	/**
+	 * `postgres_only`: the file also binds suites through `POSTGRES_ONLY_HELPER`;
+	 * `pglet_gap`: it imports `PGLET_GAP_TAG` (`PGLET_GAP_TAG_NAME`) from `db_tags.ts`, so some
+	 * test carries the tag.
+	 */
+	| {kind: 'shared'; postgres_only: boolean; pglet_gap: boolean}
 	| {kind: 'single_driver'}
 	| {kind: 'refused'; offenses: string[]};
 
@@ -147,7 +168,34 @@ export const classify_db_test = (text: string): DbTestVerdict => {
 		);
 	}
 	if (offenses.length) return {kind: 'refused', offenses};
-	return {kind: 'shared', postgres_only: imports.some((i) => i.name === POSTGRES_ONLY_HELPER)};
+	return {
+		kind: 'shared',
+		postgres_only: imports.some((i) => i.name === POSTGRES_ONLY_HELPER),
+		pglet_gap: imports_tag_name(text, PGLET_GAP_TAG_NAME),
+	};
+};
+
+/** Whether `text` imports `name` (aliased or not) from fuz_app's tag module. */
+const imports_tag_name = (text: string, name: string): boolean => {
+	for (const m of text.matchAll(TAGS_IMPORT)) {
+		for (const spec of (m[1] ?? '').split(',')) {
+			if (spec.trim().replace(/^type\s+/, '').split(/\s+as\s+/)[0]?.trim() === name) return true;
+		}
+	}
+	return false;
+};
+
+/**
+ * Every leg's `--tags-filter` value: the negation of each tag a shared file uses, joined
+ * with `&&`, or `null` when none does — a filter naming a tag the checkout doesn't declare
+ * makes vitest throw, so an older fuz_app gets none.
+ */
+export const leg_tags_filter = (uses: {postgres_only: boolean; pglet_gap: boolean}): string | null => {
+	const negations = [
+		...(uses.postgres_only ? [`!${POSTGRES_ONLY_TAG}`] : []),
+		...(uses.pglet_gap ? [`!${PGLET_GAP_TAG}`] : []),
+	];
+	return negations.length ? negations.join(' && ') : null;
 };
 
 /** The hint printed under the refused files. */

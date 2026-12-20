@@ -22,15 +22,18 @@
  * four-leg ones through fuz_app's `create_describe_postgres_only`, which tags them
  * `postgres-only`: they are named `(pg)` too, so when discovery finds the helper every leg
  * also passes `--tags-filter '!postgres-only'`, and the pg leg runs the four-leg suites
- * alone. A file mixing any other single-driver suite into its four-leg ones is refused
- * before any leg runs. Wall-time is read from vitest's own Duration summary;
- * the `tests` bucket (engine work, excluding the fixed transform/import overhead) is the sum of
- * the test files' run times, each file's `beforeAll`/`afterAll` hooks included — fuz_app's `db`
- * project runs its files one at a time in one worker (`fileParallelism: false`), so the sum is
- * serial time, the run's wall less its transform/import/setup — written by a reporter of this
- * bench's (`lib/vitest_file_times.mjs`) — the cleaner engine number; total
- * wall is what a developer feels. A run that writes no such report fails its leg: no other
- * number is read in its place.
+ * alone. A test that skips itself at runtime on pglet carries fuz_app's `pglet-gap` tag, and
+ * when a shared file uses it every leg drops that tag as well (`--tags-filter '!postgres-only
+ * && !pglet-gap'`), so no leg counts a test another skips. A file mixing any other
+ * single-driver suite into its four-leg ones is refused before any leg runs. Wall-time is
+ * read from vitest's own Duration summary; the `tests` bucket (engine work, excluding the
+ * fixed transform/import overhead) is the sum of the test files' run times, each file's
+ * `beforeAll`/`afterAll` hooks included — fuz_app's `db` project runs its files one at a
+ * time in one worker (`fileParallelism: false`), so the sum is serial time, the run's wall
+ * less its transform/import/setup — written by a reporter of this bench's
+ * (`lib/vitest_file_times.mjs`) — the cleaner engine number; total wall is what a developer
+ * feels. A run that writes no such report fails its leg: no other number is read in its
+ * place.
  *
  * ## Tiers — L1 and L2 never mixed
  *
@@ -90,7 +93,7 @@ import {
 } from '@fuzdev/fuz_util/stats.ts';
 import {
 	classify_db_test,
-	POSTGRES_ONLY_TAG,
+	leg_tags_filter,
 	REFUSAL_HINT,
 } from './lib/exit_proof_discovery.ts';
 import {exit_proof_ratios} from './lib/exit_proof_ratios.ts';
@@ -178,13 +181,15 @@ const walk_db_tests = (dir: string, out: string[] = []): string[] => {
 // or carries a fixture import it cannot read, naming each — before any leg runs, whichever
 // legs `PGLET_EXITPROOF_LEGS` selects and whether or not `PGLET_EXITPROOF_PG_URL` is set,
 // since the shared set is a claim about fuz_app's tree, not about this run's legs. Returns
-// the shared files and whether any of them binds Postgres-only suites through the helper,
-// which decides whether the legs pass `--tags-filter '!postgres-only'`.
-const discover_shared_files = (): {files: string[]; postgres_only: boolean} => {
+// the shared files and which of the tags they use — Postgres-only suites through the
+// helper, `pglet-gap` by its import — which `leg_tags_filter` turns into the legs'
+// `--tags-filter`.
+const discover_shared_files = (): {files: string[]; postgres_only: boolean; pglet_gap: boolean} => {
 	const root = `${FUZ_APP_DIR}/src/test`;
 	const all = walk_db_tests(root).sort();
 	const shared: string[] = [];
 	let postgres_only = false;
+	let pglet_gap = false;
 	const refused: string[] = [];
 	for (const abs of all) {
 		const rel = abs.slice(FUZ_APP_DIR.length + 1); // relative to fuz_app cwd
@@ -192,6 +197,7 @@ const discover_shared_files = (): {files: string[]; postgres_only: boolean} => {
 		if (verdict.kind === 'shared') {
 			shared.push(rel);
 			if (verdict.postgres_only) postgres_only = true;
+			if (verdict.pglet_gap) pglet_gap = true;
 		} else if (verdict.kind === 'refused') {
 			refused.push(`  ${rel}\n${verdict.offenses.map((o) => `    ${o}`).join('\n')}`);
 		}
@@ -205,7 +211,7 @@ const discover_shared_files = (): {files: string[]; postgres_only: boolean} => {
 		);
 		process.exit(1);
 	}
-	return {files: shared, postgres_only};
+	return {files: shared, postgres_only, pglet_gap};
 };
 
 // Discovered now, ahead of the artifact checks and every leg, so a refusal costs nothing.
@@ -213,11 +219,13 @@ const discovery = discover_shared_files();
 const shared_files = discovery.files;
 /**
  * Every leg's `--tags-filter`, beside its `-t`: the Postgres-only suites a shared file binds
- * through the helper are named `(pg)` too, and only their tag tells them apart. Passed only
- * when discovery found the helper — an older fuz_app declares no such tag, and vitest throws
- * on a filter naming an undeclared one.
+ * through the helper are named `(pg)` too, and only their tag tells them apart; a
+ * `pglet-gap` test skips itself on the pglet legs alone, so every leg drops it. Each tag is
+ * named only when discovery found a shared file using it — an older fuz_app declares
+ * neither, and vitest throws on a filter naming an undeclared tag.
  */
-const TAGS_FILTER_ARGS = discovery.postgres_only ? ['--tags-filter', `!${POSTGRES_ONLY_TAG}`] : [];
+const TAGS_FILTER = leg_tags_filter(discovery);
+const TAGS_FILTER_ARGS = TAGS_FILTER === null ? [] : ['--tags-filter', TAGS_FILTER];
 
 // --- legs -----------------------------------------------------------------
 interface Leg {
@@ -516,7 +524,7 @@ const skipped_legs = legs.filter((l) => l.skip);
 console.log(`\npglet exit proof — fuz_app \`db\` suite wall-time, pglet (both legs) vs pglite`);
 console.log(
 	`\nshared files (all four legs bind these): ${shared_files.length}` +
-		(TAGS_FILTER_ARGS.length ? `  ·  --tags-filter '!${POSTGRES_ONLY_TAG}'` : '') +
+		(TAGS_FILTER === null ? '' : `  ·  --tags-filter '${TAGS_FILTER}'`) +
 		`  ·  reps=${REPS} (+${WARMUP} warmup)  ·  legs: ${active_legs.map((l) => l.name).join(', ')}` +
 		(skipped_legs.length ? `  ·  skipped: ${skipped_legs.map((l) => `${l.name} (${l.skip})`).join(', ')}` : ''),
 );
@@ -649,8 +657,11 @@ if (counts.size > 1) {
 		`\n⚠ FAIRNESS: green legs ran different passed-counts (${green.map((r) => `${r.name}:${r.passed}`).join(', ')})` +
 			` — the comparison is only valid on an identical test set, so each ratio over two of them is` +
 			` recorded null and this run is FATAL (exit 1 below).` +
-			`\n  A leg running extra tests is a single-driver suite discovery did not catch reaching the` +
-			`\n  shared set (see \`lib/exit_proof_discovery.ts\`); fix that rather than the ratio.`,
+			`\n  Two causes: a leg running extra tests is a single-driver suite discovery did not catch` +
+			`\n  reaching the shared set (see \`lib/exit_proof_discovery.ts\`); a leg running fewer is a` +
+			`\n  test that skips itself at runtime on that leg (a \`ctx.skip\` on a pglet check) without` +
+			`\n  fuz_app's \`pglet-gap\` tag, or with it where discovery didn't see the import, which` +
+			`\n  every leg would drop. Fix that rather than the ratio.`,
 	);
 }
 if (any_failed) {
