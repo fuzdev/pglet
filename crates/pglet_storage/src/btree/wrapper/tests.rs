@@ -3283,3 +3283,33 @@ fn an_oversized_row_is_refused_by_its_first_index_in_id_order() {
         }
     }
 }
+
+/// `create_index` refused over a row already there registers nothing: no def, and the
+/// next row, whose key the index would refuse as well, is stored. The executor asks an
+/// entry's size ahead of this call, so no statement reaches the refusal and only a direct
+/// call holds it.
+#[test]
+fn a_refused_create_index_registers_nothing() {
+    let over_page = || {
+        let digits = pglet_core::types::PgNumeric::parse(&"1".repeat(4100)).unwrap();
+        let element = Value::Numeric(digits);
+        vec![Value::Array(pglet_sql::types::ArrayValue::new(
+            pglet_sql::types::TypeOid::Numeric,
+            vec![element],
+        ))]
+    };
+    let mut wrapper = BtreeStorageWrapper::new();
+    wrapper.create_table("t").unwrap();
+    wrapper.insert("t", over_page()).unwrap();
+    let err = wrapper
+        .create_index(gin_spec(1, "t", 0, &["n"]))
+        .unwrap_err();
+    assert!(
+        matches!(&err, pglet_core::Error::IndexKeyTooLongForPage { .. }),
+        "{err:?}"
+    );
+    assert!(wrapper.index_defs().is_empty());
+    assert!(!wrapper.table_has_indexes(wrapper.name_to_id["t"]));
+    wrapper.insert("t", over_page()).unwrap();
+    assert_eq!(wrapper.scan("t").unwrap().len(), 2);
+}

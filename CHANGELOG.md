@@ -56,6 +56,10 @@ released version under a fresh `## Unreleased` declaring a patch.
   every row)
 - fix: a scalar subquery answering more than one row is `21000 more than one row returned
   by a subquery used as an expression`, as on 18.7 (was `0A000`)
+- fix: a GIN index over `jsonb` keys an object key or string past 125 bytes by its hash, as
+  PostgreSQL's `jsonb_ops` does: a string over about 4 000 characters is indexed (was
+  `54000`), and long strings many rows share no longer slow every later write to the
+  database; a store written by an earlier version is refused at open (store format `PGMX`)
 - fix: a declared constraint name a `NOT NULL` already holds is `42710` at `ADD CONSTRAINT`,
   `RENAME CONSTRAINT`, an index rename, `ADD COLUMN` and `CREATE TABLE` (was accepted)
 - fix: a `$N` held only by a `WITH` query nothing reads is counted and typed from its cast,

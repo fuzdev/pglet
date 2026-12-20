@@ -24,9 +24,10 @@
 //! - **A failed index *build* registers nothing.** `Storage::create_index` is
 //!   all-or-nothing, so a back-fill that raises — an entry its page cannot hold —
 //!   leaves neither an `index_defs` entry nor a `table_indexes` one. The catalog half of that rule is `pglet`'s own
-//!   `a_failed_create_index_build_leaves_no_phantom`; two of the guards here are the
-//!   storage half, read straight off the registry, and its durable shape over a
-//!   file-backed store.
+//!   `a_failed_create_index_build_leaves_no_phantom`; two of the guards here read the
+//!   registry after a refused statement, and its durable shape over a file-backed store.
+//!   No statement is refused inside the storage build, so `create_index`'s own half is
+//!   `pglet_storage`'s `a_refused_create_index_registers_nothing`.
 //! - **Nor does a failed *write* inside the back-fill leave a readable entry.** The
 //!   registry is one question and the tree is another: `apply_batch` can fail with some
 //!   of the batch's pages already written. The third guard injects that I/O error, both
@@ -230,11 +231,10 @@ fn the_refused_bare_container_btree_leaves_the_table_as_it_was() {
     }
 }
 
-/// A `jsonb` string whose GIN token is longer than a B+tree page holds as a key: the
-/// statement-shaped failure left inside the storage build (`pglet`'s
-/// `the_gin_token_refusal_is_the_storage_builds_own` holds that it is the build's).
-fn long_jsonb_string() -> String {
-    format!("\"{}\"", "x".repeat(5000))
+/// A `numeric[]` whose one element encodes longer than a B+tree page holds as a key, so
+/// a GIN index over it is refused from the row (`EDGES.md` row 192).
+fn over_page_numeric_array() -> String {
+    format!("{{{}}}", "1".repeat(4100))
 }
 
 /// A failed back-fill leaves the storage registry exactly as it found it.
@@ -248,11 +248,11 @@ fn long_jsonb_string() -> String {
 #[test]
 fn a_failed_index_build_registers_no_storage_def() {
     let mut db = Database::with_btree();
-    db.execute("CREATE TABLE fb (a INT, f FLOAT8, j JSONB)")
+    db.execute("CREATE TABLE fb (a INT, f FLOAT8, j NUMERIC[])")
         .unwrap();
     db.execute(&format!(
-        "INSERT INTO fb VALUES (1, 1.5, '{}'), (0, 2.5, '{{\"k\":2}}')",
-        long_jsonb_string()
+        "INSERT INTO fb VALUES (1, 1.5, '{}'), (0, 2.5, '{{2}}')",
+        over_page_numeric_array()
     ))
     .unwrap();
     let before = index_def_count(&db);
@@ -271,13 +271,10 @@ fn a_failed_index_build_registers_no_storage_def() {
     }
 
     // The same inside a block, where the rollback used to shed the catalog half only.
-    // The trigger is the GIN token because that is what reaches the *storage* build: a
-    // key expression that raises (`(10 / a)` over the zero) is refused by the
-    // executor's entry sizing, ahead of it.
     db.execute("BEGIN").unwrap();
     let err = db
         .execute("CREATE INDEX fb_ix ON fb USING gin (j)")
-        .expect_err("the back-fill refuses");
+        .expect_err("the build refuses");
     assert_eq!(err.sqlstate(), "54000", "{err}");
     db.execute("ROLLBACK").unwrap();
     assert_eq!(index_def_count(&db), before);
@@ -302,24 +299,21 @@ fn a_failed_index_build_leaves_no_phantom_across_a_reopen() {
 
     {
         let mut db = Database::open(&dir.path).expect("open");
-        db.execute("CREATE TABLE dz (a INT, j JSONB)").unwrap();
+        db.execute("CREATE TABLE dz (a INT, j NUMERIC[])").unwrap();
         db.execute(&format!(
             "INSERT INTO dz VALUES (1, '{}')",
-            long_jsonb_string()
+            over_page_numeric_array()
         ))
         .unwrap();
-        // The failure has to come from the **storage** build, the step the catalog
-        // write used to precede, and the GIN token is what reaches it: a key
-        // expression that raises is refused by the executor's entry sizing first.
         let err = db
             .execute("CREATE INDEX dz_ix ON dz USING gin (j)")
-            .expect_err("the back-fill refuses the token");
+            .expect_err("the build refuses the element");
         assert_eq!(err.sqlstate(), "54000", "{err}");
         // The ordinary statement that persists the catalog, phantom included — and a
         // row a surviving def would refuse.
         db.execute(&format!(
             "INSERT INTO dz VALUES (2, '{}')",
-            long_jsonb_string()
+            over_page_numeric_array()
         ))
         .unwrap();
     }
@@ -331,7 +325,7 @@ fn a_failed_index_build_leaves_no_phantom_across_a_reopen() {
     );
     assert_eq!(index_def_count(&db), 0);
     // The table is writable and holds both rows.
-    db.execute("INSERT INTO dz VALUES (3, '3.5')").unwrap();
+    db.execute("INSERT INTO dz VALUES (3, '{3.5}')").unwrap();
     let rows = db.execute("SELECT a FROM dz").unwrap().remove(0).rows;
     assert_eq!(rows.len(), 3);
     // The name is free.
@@ -391,6 +385,7 @@ fn a_failed_back_fill_write_leaves_no_readable_entry_in_the_band() {
         let table_oid = db.schema().get_table("ib").unwrap().oid;
         let expected_index_oid = db.schema().next_oid.max(table_oid + 1);
         let defs_before = index_def_count(&db);
+        let counter_before = db.schema().next_oid;
 
         match fail_at_put_number {
             Some(successes) => policy.arm_fail_data_writes_after(successes),
@@ -408,7 +403,9 @@ fn a_failed_back_fill_write_leaves_no_readable_entry_in_the_band() {
         );
 
         assert_eq!(index_def_count(&db), defs_before, "{label}");
+        // The catalog is written after the build, so its failure leaves no index there.
         assert!(db.schema().get_index("ib_ix").is_none(), "{label}");
+        assert_eq!(db.schema().next_oid, counter_before, "{label}");
         let refused = db
             .execute("SELECT count(*) FROM ib")
             .expect_err("a store that failed a write serves nothing");

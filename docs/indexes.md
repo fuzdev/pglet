@@ -551,7 +551,7 @@ N bytes, maximum size is 8191`), a B-tree's item limit (`index row size N exceed
 version 4 maximum 2704 for index "i"`, sent with 18.6's hint and `s`/`t`/`n`,
 [errors.md](errors.md)), and a GIN entry's (`… exceeds maximum 2712 …`), where each GIN
 entry is a one-part tuple of one decomposed array element. A `jsonb` GIN key isn't
-checked, because 18.6's `jsonb_ops` hashes any long key or value. A `jsonb` part and an
+checked: its tokens are hashed past 125 bytes, as 18.6's `jsonb_ops` hashes them. A `jsonb` part and an
 array part are sized as 18.6 stores them (`index_row`'s `jsonb_data_len` and
 `array_data_len`). A `jsonb` is sized as its container: a four-byte header, a four-byte
 entry per element, and a number as its `numeric` under a four-byte header on a four-byte
@@ -607,10 +607,9 @@ both backends and inside a transaction at the statement, index by index in creat
 order. It's a backstop behind every path the executor gates. (An index **rebuild**
 re-derives entries already sized, and doesn't check again.) It adds one limit of pglet's
 own: a key too long for an internal B+tree page to carry as a separator (4 044 bytes).
-18.6's layout doesn't have that limit for a NUL-dense `bytea`, a long `numeric`, an array
-of small integers, or a long `jsonb` GIN token (`EDGES.md` row 192). A build raises it
-after every refusal 18.6 would raise there, except for a `jsonb` GIN token, which the
-executor's build scan doesn't read and the storage build itself refuses. It also
+18.6's layout doesn't have that limit for a NUL-dense `bytea`, a long `numeric`, or an
+array of small integers (`EDGES.md` row 192). A build raises it after every refusal 18.6
+would raise there. It also
 compresses nothing, so a key 18.6 holds only compressed (a `text`, a `jsonb` or an array)
 is refused at its full length (row 191). Both of those are loud.
 

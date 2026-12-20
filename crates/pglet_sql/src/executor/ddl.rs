@@ -6295,10 +6295,9 @@ pub fn execute_create_index<S: Storage>(
 
     // Build + back-fill the index data in storage (parses + caches the predicate).
     // **The last fallible step, and it runs before every catalog write**: the build
-    // can still fail where no gate above reads — a `jsonb` GIN token longer than a
-    // page carries as a key, which the build scan above does not size (an expression
-    // key that raises on a row, `(10 / a)` over a zero, is refused above, by the entry
-    // sizing) — and the autocommit path rolls back storage
+    // can still fail where no gate above reads — a write the device refuses (an entry
+    // over its size and an expression key that raises on a row, `(10 / a)` over a zero,
+    // are refused above, by the entry sizing) — and the autocommit path rolls back storage
     // while leaving `schema` mutated, so a catalog write ahead of it left a durable
     // phantom index whose name was `42P07` forever and whose table the B+tree backend
     // then refused most writes to. Ordering it this way is only sound because

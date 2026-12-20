@@ -173,6 +173,12 @@ is a `timestamp[]` / `text[]` value, so it's declined against a `timestamptz[]` 
 `varchar[]` column. There the recheck refuses it with `42883`, while 18.6 returns a
 result (`EDGES.md` row 25).
 
+A JSONB object key or string over 125 bytes is keyed by a hash of its text, which is
+`jsonb_ops`' bound too. So a token always fits a B+tree page, and the recheck drops a row
+whose long string only shares the hash. The hash is in the store's keys, so changing it is
+a format bump ([storage.md](storage.md) § Store versioning). Array elements are stored
+whole, as 18.6 stores them.
+
 Partial GIN indexes (`… WHERE deleted_at IS NULL`) are used when the query implies their
 predicate. The index is **lossy** (JSONB containment, NULL array elements), so `GinScan`
 returns a superset of candidates and is always wrapped in a recheck `Filter` that

@@ -16,10 +16,11 @@ use crate::types::{JsonbValue, Value};
 ///   NULL element (a containment with a NULL on either side is false), so skipping
 ///   them never drops a true match; the recheck preserves the exact semantics.
 /// - **JSONB**: a synthetic `Value::Text` token per object key and per scalar leaf
-///   value (string/bool/null), recursing nested objects and arrays. **Lossy but
-///   sound** — if `container @> query` then `decompose(query) ⊆ decompose(container)`,
-///   so an intersection probe never drops a true match, and the mandatory `@>`
-///   recheck removes the false candidates. Number leaves contribute **no** value
+///   value (string/bool/null), recursing nested objects and arrays, a key or string
+///   over [`JSONB_TOKEN_MAX`] bytes as its hash. **Lossy but sound** — if
+///   `container @> query` then `decompose(query) ⊆ decompose(container)`, so an
+///   intersection probe never drops a true match, and the mandatory `@>` recheck
+///   removes the false candidates. Number leaves contribute **no** value
 ///   token (their text form isn't canonical across producers, so a token could
 ///   miss a true match); the enclosing object key still keys them and the recheck
 ///   confirms the value.
@@ -46,19 +47,47 @@ pub fn gin_decompose(value: &Value) -> Vec<Value> {
     }
 }
 
+/// The longest object key or string a JSONB token spells out, in bytes; a longer one
+/// is hashed. `jsonb_ops`' own bound (`jsonb_gin.c`, `JGIN_MAXLENGTH`).
+///
+/// It bounds every JSONB token, so none can outgrow a B+tree page, and a long string
+/// many rows share isn't written in full into each of their entries: the tree's
+/// separators are whole keys, and about one 2 KB separator fits a page, so such
+/// entries made the tree deep and every write to the database slow.
+const JSONB_TOKEN_MAX: usize = 125;
+
+/// The token of an object key or string `text`: `tag ++ \0 ++ text`, or past
+/// [`JSONB_TOKEN_MAX`] bytes `tag ++ h\0 ++` its hash in hex.
+fn text_token(tag: &str, text: &str) -> Value {
+    Value::Text(if text.len() > JSONB_TOKEN_MAX {
+        format!("{tag}h\u{0}{:016x}", fnv1a_64(text.as_bytes()))
+    } else {
+        format!("{tag}\u{0}{text}")
+    })
+}
+
+/// FNV-1a, 64-bit. Its output is stored in index keys, so it can't change without a
+/// store format bump (`docs/storage.md` § Store versioning). Two strings that collide
+/// share a token, which costs the recheck a row and never an answer.
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &b| {
+        (hash ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
 /// Collect a JSONB value's key and scalar-leaf tokens into `out`.
 ///
-/// Tokens are prefixed (`k\0…` key, `vs\0…` string, `vb\0…` bool, `vn` null) so a
-/// key `"x"` and a string value `"x"` occupy disjoint token spaces — aliasing would
-/// only cost selectivity, not correctness, but the tag keeps probes tight. `\0`
-/// can't appear in the prefix position of a real key/value, so the spaces stay
-/// disjoint. Keys are **not** path-qualified (PG's `jsonb_ops` is likewise lossy),
+/// Tokens are prefixed (`k\0…` key, `vs\0…` string, `vb\0…` bool, `vn` null, and
+/// `kh\0…` / `vsh\0…` for a hashed key or string, [`text_token`]) so a key
+/// `"x"` and a string value `"x"` occupy disjoint token spaces — aliasing would only
+/// cost selectivity, not correctness, but the tag keeps probes tight. `\0` can't
+/// appear in the prefix position of a real key/value, so the spaces stay disjoint. Keys are **not** path-qualified (PG's `jsonb_ops` is likewise lossy),
 /// so the recheck is load-bearing.
 fn jsonb_collect_tokens(json: &JsonbValue, out: &mut Vec<Value>) {
     match json {
         JsonbValue::Object(pairs) => {
             for (k, v) in pairs {
-                push_token(out, Value::Text(format!("k\u{0}{k}")));
+                push_token(out, text_token("k", k));
                 jsonb_collect_tokens(v, out);
             }
         }
@@ -67,7 +96,7 @@ fn jsonb_collect_tokens(json: &JsonbValue, out: &mut Vec<Value>) {
                 jsonb_collect_tokens(item, out);
             }
         }
-        JsonbValue::String(s) => push_token(out, Value::Text(format!("vs\u{0}{s}"))),
+        JsonbValue::String(s) => push_token(out, text_token("vs", s)),
         JsonbValue::Bool(b) => push_token(out, Value::Text(format!("vb\u{0}{b}"))),
         JsonbValue::Null => push_token(out, Value::Text("vn".to_string())),
         // A number's text form isn't canonical across producers; skip the value
@@ -181,6 +210,37 @@ mod tests {
             JsonbValue::String("note".to_string()),
         )])));
         assert!(query.iter().all(|k| container.contains(k)));
+    }
+
+    /// Over 125 bytes, `jsonb_ops`' own bound, a key or string is keyed by its hash: the
+    /// token is short, and two long strings apart only at the end keep tokens apart. The
+    /// hash is pinned because a store holds it.
+    #[test]
+    fn a_long_jsonb_key_or_string_is_hashed() {
+        let string = |s: String| gin_decompose(&Value::Jsonb(JsonbValue::String(s)));
+        let at_bound = "x".repeat(JSONB_TOKEN_MAX);
+        assert_eq!(
+            string(at_bound.clone()),
+            vec![text(&format!("vs\u{0}{at_bound}"))]
+        );
+        let over = format!("{at_bound}x");
+        assert_eq!(string(over.clone()), vec![text("vsh\u{0}98445a1d8f3109bd")]);
+        assert_ne!(string(format!("{at_bound}y")), string(over.clone()));
+        // The bound counts bytes, not characters.
+        assert_eq!(string("é".repeat(63)).len(), 1);
+        assert_ne!(
+            string("é".repeat(63)),
+            vec![text(&format!("vs\u{0}{}", "é".repeat(63)))]
+        );
+        let object = Value::Jsonb(JsonbValue::Object(vec![(over, JsonbValue::Bool(true))]));
+        assert_eq!(
+            gin_decompose(&object),
+            vec![text("kh\u{0}98445a1d8f3109bd"), text("vb\u{0}true")]
+        );
+        // FNV-1a's published vectors.
+        assert_eq!(fnv1a_64(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv1a_64(b"a"), 0xaf63_dc4c_8601_ec8c);
+        assert_eq!(fnv1a_64(b"foobar"), 0x8594_4171_f739_67e8);
     }
 
     #[test]

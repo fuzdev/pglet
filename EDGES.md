@@ -368,7 +368,7 @@ inside a table.
 | ~~310~~ | **closed** — a nest of scalar subqueries standing as a branch of a `COALESCE`/`CASE`/`ARRAY[…]`/variadic, the nest's column not certain — its innermost entry an enclosing query's column | planning time tripled a level, 16 levels past 40 s (debug build); now one derivation a level, 60 levels in 1.6 ms (release) | `1` in under a millisecond at 60 levels | closed | `planner::tests::a_fold_over_a_guessed_subquery_nest_asks_the_branch_reader_once_a_branch` counts the reads; `…::a_fold_over_an_enclosing_enum_nest_plans_in_one_descent_a_level` | derived a nested subquery three times a level |
 | 182 | a `jsonb` value nested thousands of levels deep, built a level a statement (`UPDATE j SET d = jsonb_build_object('a', d)`), in the embed | the release embed on an undeclared 2 MiB thread **aborts** (stack overflow) building a level between 7 651 and 7 700 — over `Database::in_memory()`, `with_btree()` and `open` alike | answers at 12 000 levels, the probe's stop | **abort** — the process ends | — none | no depth bound measures a value |
 | 191 | an index key part 18.6 compresses under its limit — a `text` key of one character repeated 3 000 or 100 000 times, a `jsonb` string of 3 000, a `jsonb` array of 300 numbers, a `text[]` of 669 empty strings | `54000`, the part measured at its full length — `index row size 3016 …`, `index row requires 100016 bytes …` | accepts, compressing the part before it measures | loud — an over-refusal | `crates/pglet/tests/index_row_size.rs`, `a_compressible_key_is_measured_uncompressed` and `a_compressible_container_key_is_measured_uncompressed` | measured at its full length |
-| 192 | an index key whose pglet encoding outgrows a B+tree page's separator room where 18.6's layout holds it — a `bytea` dense in NUL bytes, a `numeric` of thousands of digits, an `int[]` of 505 zeros, a long string in a `jsonb` GIN index | `54000 index key for index "i" encodes to N bytes, over the 4044 a pglet B+tree page can hold` | accepts each | loud — an over-refusal | `crates/pglet/tests/index_row_size.rs`, `a_key_whose_encoding_outgrows_a_page_is_refused` and `an_array_key_whose_encoding_outgrows_a_page_is_refused` | encoding outgrows a page |
+| 192 | an index key whose pglet encoding outgrows a B+tree page's separator room where 18.6's layout holds it — a `bytea` dense in NUL bytes, a `numeric` of thousands of digits, an `int[]` of 505 zeros | `54000 index key for index "i" encodes to N bytes, over the 4044 a pglet B+tree page can hold` | accepts each | loud — an over-refusal | `crates/pglet/tests/index_row_size.rs`, `a_key_whose_encoding_outgrows_a_page_is_refused` and `an_array_key_whose_encoding_outgrows_a_page_is_refused` | encoding outgrows a page |
 | 193 | an `ALTER TABLE … ADD COLUMN` whose default is not volatile and whose value, compressed as 18.6 compresses it, is too long for a catalog row — a random `text` of 8 100 or 9 000 characters, a random 9 000-byte `bytea` | accepted, the column added and its default read back whole | `54000 row is too big: size 9168, maximum size 8160` (the 9 000), over an empty table and a populated one alike | **silent** — a statement 18.6 refuses runs | — a faithful fixture is red | evaluates it once and stores it |
 
 **Storage & durability**
@@ -1026,12 +1026,10 @@ inside a table.
   row) and pglet refuses as a 4 054-byte key, each NUL escaped to two bytes; a `numeric` of
   4 100 and of 5 300 significant digits, which 18.6 stores (two bytes a base-10000 digit)
   and pglet refuses as 4 124- and 5 324-byte keys (a byte a digit), while 5 400 digits is
-  18.6's own `54000 … 2720` on both engines; and a `jsonb` GIN index over a string value of
-  4 030 or 5 000 characters, which 18.6's `jsonb_ops` stores by hashing any key or value past
-  125 bytes and pglet refuses as 4 050- and 5 020-byte tokens (3 000 and 4 020 characters are
-  held on both). The refusal is `54000 index key for index "i" encodes to N bytes, over the
-  4044 a pglet B+tree page can hold`, raised by the storage maintenance path
-  (`IndexKeying::encode_row_entries`) after every refusal the executor asks of the row. Loud
+  18.6's own `54000 … 2720` on both engines. A `jsonb` GIN index isn't one of them: a token
+  is at most 125 bytes of text or a hash, as 18.6's `jsonb_ops` has it. The refusal is
+  `54000 index key for index "i" encodes to N bytes, over the 4044 a pglet
+  B+tree page can hold`, raised by the storage maintenance path (`IndexKeying::encode_row_entries`) after every refusal the executor asks of the row. Loud
   — an over-refusal. The same lengths without the escapes are held: 2 692 bytes with no NUL
   (`crates/pglet/tests/index_row_size.rs`). No fixture: a faithful one is red. An array
   key meets the bound through its elements' bytes: an `int4` element's key holds the
@@ -9546,8 +9544,8 @@ inside a table.
   failed index build), so the handler has nothing left to expose. That `CREATE INDEX`
   was a pglet-only refusal of DDL 18.6 accepts when this was measured, and is one no
   longer — a `float8` key builds (row 25), so the build that fails inside such a handler
-  today is a value-driven one (`(10 / a)` over a zero, or a GIN token past the page bound,
-  row 192); what the
+  today is a value-driven one (`(10 / a)` over a zero, or a GIN array element past the page
+  bound, row 192); what the
   handler no longer removes is a *signal*, because there is no longer a consequence to
   signal.
 

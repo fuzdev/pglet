@@ -253,7 +253,7 @@ pub fn check_btree_item_size(size: Option<usize>, index: &str, table: &str) -> R
 /// entry it names is the first oversized one in its sort; the entries are sorted by
 /// their index-key bytes here, which is the `C` collation's order and not every
 /// collation's. Only an **array** key is asked: a `jsonb` key decomposes into tokens
-/// 18.6's `jsonb_ops` hashes past 125 bytes, so none is ever over its limit there.
+/// hashed past 125 bytes, as 18.6's `jsonb_ops` hashes them, so none is ever over its limit.
 ///
 /// # Errors
 ///

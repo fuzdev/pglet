@@ -3377,14 +3377,15 @@ mod tests {
         // last check and the storage build and the build could still burn one. It no
         // longer can: the number is read without advancing the counter
         // (`next_object_oid`) and written back only once the build has returned, so the
-        // refusals below — the storage build's own, over a `jsonb` GIN token past the
-        // page bound, and a key expression that raises on a row — belong in this test
+        // refusals below — the build scan's, over a GIN element past the page bound, and
+        // a key expression that raises on a row — belong in this test
         // rather than in its residual.
         let mut db = Database::with_btree();
-        db.execute("CREATE TABLE oidc (a INT, j JSONB)").unwrap();
+        db.execute("CREATE TABLE oidc (a INT, j JSONB, n NUMERIC[])")
+            .unwrap();
         db.execute(&format!(
-            "INSERT INTO oidc VALUES (1, '{{\"k\":1}}'), (0, '{}')",
-            long_jsonb_string()
+            "INSERT INTO oidc VALUES (1, '{{\"k\":1}}', NULL), (0, NULL, '{}')",
+            over_page_numeric_array()
         ))
         .unwrap();
         db.execute("CREATE INDEX oidc_ix ON oidc (a)").unwrap();
@@ -3404,11 +3405,11 @@ mod tests {
         assert_eq!(err.sqlstate(), "42703");
         let err = db.execute("CREATE INDEX oidc_ix3 ON oidc (j)").unwrap_err();
         assert_eq!(err.sqlstate(), "0A000");
-        // Refusals no gate above reads: the storage build's own, of a GIN token
-        // its page cannot hold (`long_jsonb_string`), and the expression key that
-        // raises on the row holding `0`.
+        // Refusals that come from the rows: a GIN element no page can hold
+        // (`over_page_numeric_array`), and the expression key that raises on the row
+        // holding `0`.
         let err = db
-            .execute("CREATE INDEX oidc_ix4 ON oidc USING gin (j)")
+            .execute("CREATE INDEX oidc_ix4 ON oidc USING gin (n)")
             .unwrap_err();
         assert_eq!(err.sqlstate(), "54000");
         let err = db
@@ -3426,72 +3427,22 @@ mod tests {
         assert!(db.schema().next_oid > before);
     }
 
-    /// A `jsonb` string whose GIN token is longer than a B+tree page holds as a key.
-    ///
-    /// The one statement-shaped failure left **inside** the storage build: the
-    /// executor's entry sizing reads a GIN index's array elements and not a `jsonb`
-    /// key's tokens, so `CREATE INDEX … USING gin (j)` over a row holding this passes
-    /// every gate and is refused by the back-fill itself — `54000`, pglet's own page
-    /// bound (`EDGES.md` row 192; 18.6 hashes a long token and builds the index).
-    /// `the_gin_token_refusal_is_the_storage_builds_own` holds that it is the storage
-    /// build that refuses, which is what every test using this as its trigger needs.
-    fn long_jsonb_string() -> String {
-        format!("\"{}\"", "x".repeat(5000))
-    }
-
-    #[test]
-    fn the_gin_token_refusal_is_the_storage_builds_own() {
-        // The tests that need a failing **storage** build use `long_jsonb_string` as
-        // their trigger, and they go blind the day a gate ahead of the build learns to
-        // refuse it: the statement would fail as before, a step earlier, and prove
-        // nothing about what a failed build leaves. So the trigger is held here, by
-        // an order only the build's position gives. `execute_create_index`'s last gate
-        // ahead of the build is the render probe, pglet's own `0A000` for an expression
-        // the deparser cannot write back (an interval literal); a statement that trips
-        // both answers the probe's `0A000` while the token is the build's to refuse,
-        // and `54000` once anything ahead of the probe refuses it.
-        let mut db = Database::with_btree();
-        db.execute("CREATE TABLE gt (iv INTERVAL, j JSONB)")
-            .unwrap();
-        db.execute(&format!(
-            "INSERT INTO gt VALUES ('1 day', '{}')",
-            long_jsonb_string()
-        ))
-        .unwrap();
-        let unrenderable = "WHERE (iv + interval '1 day') IS NOT NULL";
-        let err = db
-            .execute(&format!(
-                "CREATE INDEX gt_ix ON gt USING gin (j) {unrenderable}"
-            ))
-            .unwrap_err();
-        assert_eq!(err.sqlstate(), "0A000", "{err}");
-        // Alone, each refuses for itself: the token `54000`, the predicate `0A000`.
-        let err = db
-            .execute("CREATE INDEX gt_ix ON gt USING gin (j)")
-            .unwrap_err();
-        assert_eq!(err.sqlstate(), "54000", "{err}");
-        assert!(err.to_string().contains("B+tree page"), "{err}");
-        db.execute("DELETE FROM gt").unwrap();
-        let err = db
-            .execute(&format!(
-                "CREATE INDEX gt_ix ON gt USING gin (j) {unrenderable}"
-            ))
-            .unwrap_err();
-        assert_eq!(err.sqlstate(), "0A000", "{err}");
-        db.execute("CREATE INDEX gt_ix ON gt USING gin (j)")
-            .unwrap();
+    /// A `numeric[]` whose one element encodes longer than a B+tree page holds as a key
+    /// (`EDGES.md` row 192), so a GIN index over it is refused `54000`: pglet's own bound,
+    /// raised by the executor ahead of the storage build.
+    fn over_page_numeric_array() -> String {
+        format!("{{{}}}", "1".repeat(4100))
     }
 
     #[test]
     fn a_failed_create_index_build_leaves_no_phantom() {
-        // The storage build is the one fallible step no DDL gate stands in front of,
-        // and what reaches it from SQL is `long_jsonb_string`: a GIN token its page
-        // cannot hold. (A key expression that raises — `(10 / a)` over a zero, `22012`
-        // on both engines — fails the statement a step earlier, in the executor's entry
-        // sizing, and is here for the catalog and the counter rather than for the
-        // storage build.) What a partial predicate decides is *membership*, so the
-        // predicate itself is no route: it is the admitted rows' **key** that is
-        // encoded.
+        // The refusals a build raises from its rows: a GIN element its page cannot hold,
+        // and a key expression that raises (`(10 / a)` over a zero, `22012` on both
+        // engines). Both come from the executor's entry sizing, ahead of the storage
+        // build; a failure inside the build takes a device that refuses a write, which
+        // `tests/index_registry_hygiene.rs` injects. What a partial predicate decides is
+        // *membership*, so the predicate itself is no route: it is the admitted rows'
+        // **key** that is encoded.
         // A catalog write ahead of the build was durable: the autocommit path rolls
         // back storage and leaves `schema` mutated, so `pg_indexes` listed the index,
         // its name answered `42P07` forever, and on the B+tree backend the storage def
@@ -3499,7 +3450,8 @@ mod tests {
         //
         // No fixture can see the catalog half: the harness's `BEGIN … ROLLBACK` restores
         // the snapshot, and the `DO … EXCEPTION` swallow a `@no-txn` fixture needs sheds
-        // it too. The storage half is what `ddl/failed_*_index_build_*` pins.
+        // it too. The storage half is the storage crate's own
+        // `a_refused_create_index_registers_nothing`.
         //
         // Both backends, because they used to answer differently — `MemoryStorage`
         // registered its def last already, so only the catalog half reproduced there,
@@ -3514,17 +3466,17 @@ mod tests {
             ("btree", Database::with_btree()),
             ("memory", Database::in_memory()),
         ] {
-            db.execute("CREATE TABLE fb (a INT, f FLOAT8, j JSONB)")
+            db.execute("CREATE TABLE fb (a INT, f FLOAT8, j NUMERIC[])")
                 .unwrap();
             db.execute(&format!(
-                "INSERT INTO fb VALUES (1, 1.5, '{}'), (0, 2.5, '{{\"k\":2}}')",
-                long_jsonb_string()
+                "INSERT INTO fb VALUES (1, 1.5, '{}'), (0, 2.5, '{{2}}')",
+                over_page_numeric_array()
             ))
             .unwrap();
             let before = db.schema().next_oid;
 
-            // The storage build's refusal, bare and under a predicate that admits the
-            // row, plus the value-driven one raised ahead of it. Each is the *whole*
+            // The page bound's refusal, bare and under a predicate that admits the row,
+            // plus the key expression's. Each is the *whole*
             // statement, so the catalog must be untouched after every one of them.
             for (sql, state) in [
                 ("CREATE INDEX fb_ix ON fb USING gin (j)", "54000"),
@@ -3549,12 +3501,12 @@ mod tests {
 
             // The behavioral half, and the one the catalog assertion cannot reach: the
             // table is still writable and still readable — by a row a surviving def
-            // would refuse, its token as long as the one that failed the build. On
+            // would refuse, its element as long as the one that failed the build. On
             // B+tree a surviving storage def refused the write; on memory a unique
             // probe and an accelerated read each answered `22000 index not found`.
             db.execute(&format!(
                 "INSERT INTO fb VALUES (3, 3.5, '{}')",
-                long_jsonb_string()
+                over_page_numeric_array()
             ))
             .unwrap();
             db.execute("UPDATE fb SET f = 4.5 WHERE a = 3").unwrap();

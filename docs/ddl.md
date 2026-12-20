@@ -259,12 +259,10 @@ non-unique B-tree over a single bare container column, is refused by
 doesn't add another case: the predicate decides *membership*, and it's the admitted
 rows' **key** that gets encoded.
 
-What's left inside the storage build is its own bound and the device. The bound is a
-key longer than a B+tree page can hold. The executor's scan checks that for a B-tree
-key and a GIN array element, but not for a `jsonb` GIN **token**:
-`CREATE INDEX … USING gin (j)` over a row holding a string of 5 000 characters is
-`54000` from the back-fill, where 18.6 hashes the token and builds (`EDGES.md`
-row 192). The device can also refuse a write.
+What's left inside the storage build is the device, which can refuse a write. The build
+also checks its own bound, a key longer than a B+tree page can hold, but the executor's
+scan has checked it first for every B-tree key and GIN array element, and a `jsonb` GIN
+token can't reach it (a long one is hashed, [arrays.md](arrays.md)).
 
 **Putting the catalog write after the build only works because
 `Storage::create_index` is all-or-nothing.** The trait states that contract, and both
@@ -303,32 +301,25 @@ The guards:
   `a_failed_back_fill_write_leaves_no_readable_entry_in_the_band` drives an injected
   I/O error through both halves of `apply_batch`'s write tail and reads the band back
   through a later index that takes the same id.
-- `tests/fixtures/ddl/failed_gin_index_build_leaves_the_table_writable.sql` covers the
-  storage half from SQL. `failed_expression_index_build_leaves_the_table_writable.sql`
-  holds only the statement-level property, since its `22012` is raised by the build's
-  entry sizing, before the storage build.
+- `a_refused_create_index_registers_nothing`, in both backends' storage tests, covers the
+  storage half by calling `create_index` directly, since no SQL statement fails there.
+- `tests/fixtures/ddl/failed_expression_index_build_leaves_the_table_writable.sql`
+  holds the statement-level property: its `22012` is raised by the build's entry sizing,
+  before the storage build.
 
-Those fixtures need `-- @no-txn`, because pglet defers index maintenance inside a
-transaction block, and the harness's own wrapper makes them pass with the defect
-present. Their `CREATE INDEX` also has to be caught by a
+That fixture needs `-- @no-txn`, because pglet defers index maintenance inside a
+transaction block, and the harness's own wrapper makes it pass with the defect
+present. Its `CREATE INDEX` also has to be caught by a
 `DO $$ … EXCEPTION WHEN others … $$`, since `run_setup` propagates the first error.
 That handler removes the catalog half, which is why the catalog guards are unit tests.
 
-**The SQL guards of the storage build all depend on one trigger, and one route has
-none.** The statement that fails inside the storage build is the `jsonb` GIN token
-above. `the_gin_token_refusal_is_the_storage_builds_own` (`crates/pglet`) checks that
-it's the build that refuses it, using an order that only the build's position gives,
-against the render probe, which is the last gate before it. That way the guards using
-it don't go blind on the day an earlier gate learns to refuse the token. It only
-reaches `execute_create_index`.
-
-A **declared constraint's** index (`create_unique_index`: an inline `UNIQUE` /
-`PRIMARY KEY`, `ADD COLUMN … UNIQUE`, `ADD CONSTRAINT`) is a B-tree over bare columns.
-Every refusal of one comes from the executor, and we found no statement that fails
-inside its storage build. On that route a device failure checks the
-catalog-after-build order instead (`index_registry_hygiene.rs`'s
+**No statement we found fails inside the storage build, so a device failure checks the
+catalog-after-build order.** For `CREATE INDEX` that's `index_registry_hygiene.rs`'s
+`a_failed_back_fill_write_leaves_no_readable_entry_in_the_band`. For a **declared
+constraint's** index (`create_unique_index`: an inline `UNIQUE` / `PRIMARY KEY`,
+`ADD COLUMN … UNIQUE`, `ADD CONSTRAINT`) it's
 `a_failed_constraint_index_storage_build_writes_no_catalog`, over
-`ADD CONSTRAINT … UNIQUE` and `ADD PRIMARY KEY`).
+`ADD CONSTRAINT … UNIQUE` and `ADD PRIMARY KEY`.
 `a_refused_constraint_index_leaves_nothing_on_the_add_column_and_pkey_routes` and
 `a_refused_add_column_unique_index_leaves_the_table_whole` pin the refusals' position
 **before** that route's build, using pglet's own page bound over an `int[]` key.

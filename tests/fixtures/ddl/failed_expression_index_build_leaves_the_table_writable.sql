@@ -8,12 +8,14 @@
 -- **This no longer reaches the storage build.** The executor sizes every entry a build
 -- would write before it asks storage for the build, and sizing evaluates the key
 -- expression — so the `22012` is raised there, ahead of the step whose residue this
--- fixture was written for. Measured: with the storage def registered ahead of the
--- back-fill again, this fixture stays green and
--- `failed_gin_index_build_leaves_the_table_writable.sql` reddens. What it pins
--- is the statement-level property — a `CREATE INDEX` both engines refuse leaves the
--- table writable — and the two engines taking the identical path through the `DO`
--- handler. That sibling states the harness limits this one shares.
+-- fixture was written for, and no statement reaches it: the storage half is
+-- `pglet_storage`'s `a_refused_create_index_registers_nothing`. What this pins is the
+-- statement-level property — a `CREATE INDEX` both engines refuse leaves the table
+-- writable — and the two engines taking the identical path through the `DO` handler.
+--
+-- `@no-txn` is required rather than stylistic: pglet defers index maintenance inside a
+-- transaction block. The refusal is caught because the harness propagates the first
+-- error from every setup statement.
 -- @setup
 DROP TABLE IF EXISTS ebw CASCADE;
 CREATE TABLE ebw (a INT);

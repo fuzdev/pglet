@@ -843,3 +843,30 @@ fn an_oversized_row_is_refused_by_its_first_index_in_id_order() {
         );
     }
 }
+
+/// `create_index` refused over a row already there registers nothing: the next row, whose
+/// key the index would refuse as well, is stored. The executor asks an entry's size ahead
+/// of this call, so no statement reaches the refusal and only a direct call holds it.
+#[test]
+fn a_refused_create_index_registers_nothing() {
+    let over_page = || {
+        let digits = pglet_core::types::PgNumeric::parse(&"1".repeat(4100)).unwrap();
+        let element = Value::Numeric(digits);
+        vec![Value::Array(pglet_sql::types::ArrayValue::new(
+            pglet_sql::types::TypeOid::Numeric,
+            vec![element],
+        ))]
+    };
+    let mut storage = MemoryStorage::new();
+    storage.create_table("t").unwrap();
+    storage.insert("t", over_page()).unwrap();
+    let mut spec = full_spec(1, "t", vec![0], false);
+    spec.method = IndexMethod::Gin;
+    let err = storage.create_index(spec).unwrap_err();
+    assert!(
+        matches!(&err, pglet_core::Error::IndexKeyTooLongForPage { .. }),
+        "{err:?}"
+    );
+    storage.insert("t", over_page()).unwrap();
+    assert_eq!(storage.scan("t").unwrap().len(), 2);
+}
