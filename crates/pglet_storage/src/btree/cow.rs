@@ -148,6 +148,31 @@ impl BatchChanges {
     }
 }
 
+/// An internal page over `first_child` and `entries`.
+fn internal_page(id: PageId, first_child: PageId, entries: Arc<Vec<InternalEntry>>) -> Page {
+    let mut header = PageHeader::new(id, PageFlags::Internal);
+    header.count = entries.len() as u16;
+    Page::Internal {
+        header,
+        first_child,
+        entries,
+    }
+}
+
+/// The widest level [`CowBtree::drop_idle_levels_ws`] looks at.
+const IDLE_LEVEL_PAGES_MAX: usize = 32;
+
+/// What a delete did to the leaf its key would be on.
+enum LeafDelete {
+    /// The leaf holds no such key; nothing was dirtied.
+    Missed,
+    /// The entry is gone and the leaf was rewritten as this page.
+    Rewritten(PageId),
+    /// The entry was the leaf's last, and the leaf is dropped from the working set: its
+    /// parent must stop naming it ([`CowBtree::remove_child_ws`]).
+    Emptied,
+}
+
 /// Page store with `CoW` semantics.
 ///
 /// Pages are immutable once written. Modifications create new pages.
@@ -304,6 +329,8 @@ struct BatchWorkingSet {
     /// a second release of one — two entries naming the same chain, which only a
     /// damaged store holds — is refused rather than superseding the page twice.
     released: HashSet<PageId>,
+    /// Whether a delete took a page out of the tree, so a level may divide nothing.
+    removed_child: bool,
 }
 
 impl BatchWorkingSet {
@@ -313,6 +340,7 @@ impl BatchWorkingSet {
             created: HashSet::new(),
             superseded: Vec::new(),
             released: HashSet::new(),
+            removed_child: false,
         }
     }
 
@@ -381,6 +409,16 @@ impl BatchWorkingSet {
         self.pages.remove(&page_id);
         self.created.remove(&page_id);
         store.free_pages(vec![page_id]);
+    }
+
+    /// Drop a tree page the batch's tree no longer names: one this batch created is
+    /// discarded, and a pre-batch one is superseded, since an older root still reads it.
+    fn drop_page(&mut self, store: &dyn PageStore, page_id: PageId) {
+        if self.is_created(page_id) {
+            self.discard_created(store, page_id);
+        } else {
+            self.supersede(page_id);
+        }
     }
 }
 
@@ -1525,6 +1563,9 @@ impl CowBtree {
                 ops_count += 1;
             }
         }
+        if ws.removed_child {
+            working_root = self.drop_idle_levels_ws(ws, working_root);
+        }
         for ((key, value), placement) in changes.inserts.into_iter().zip(placements) {
             let value = match placement {
                 Placement::Inline => LeafValue::Inline(value),
@@ -1644,18 +1685,142 @@ impl CowBtree {
 
         let (path, leaf_id) = self.find_leaf_with_path_ws(ws, current_root, key)?;
 
-        let (deleted, new_leaf_id) = self.cow_delete_leaf_ws(ws, leaf_id, key)?;
-        if !deleted {
-            return Ok(None);
+        match self.cow_delete_leaf_ws(ws, leaf_id, key)? {
+            LeafDelete::Missed => Ok(None),
+            LeafDelete::Rewritten(new_leaf_id) => self
+                .cow_propagate_up_ws(ws, path, new_leaf_id, Vec::new())
+                .map(Some),
+            LeafDelete::Emptied => {
+                ws.removed_child = true;
+                self.remove_child_ws(ws, path).map(Some)
+            }
+        }
+    }
+
+    /// Take the dropped child `path` ends at out of the tree, returning the new root.
+    ///
+    /// The parent stops naming it, and the key range it covered falls to the child beside
+    /// it; an ancestor left naming no child is dropped in turn. One left naming a single
+    /// child stays, so every leaf keeps one depth: [`Self::drop_idle_levels_ws`] takes
+    /// levels out whole. Pages that merely run low are not merged.
+    ///
+    /// The tree is empty, [`NULL_PAGE_ID`], when the dropped leaf was its last.
+    fn remove_child_ws(
+        &self,
+        ws: &mut BatchWorkingSet,
+        mut path: Vec<PathElement>,
+    ) -> Result<PageId> {
+        while let Some(PathElement {
+            page_id,
+            child_slot,
+        }) = path.pop()
+        {
+            let Page::Internal {
+                mut first_child,
+                mut entries,
+                ..
+            } = ws.take_for_write(self.store.as_ref(), page_id)?
+            else {
+                return Err(CowBtreeError::PageNotFound(page_id));
+            };
+            match child_slot {
+                ChildSlot::First if entries.is_empty() => {
+                    ws.drop_page(self.store.as_ref(), page_id);
+                    continue;
+                }
+                ChildSlot::First => first_child = Arc::make_mut(&mut entries).remove(0).child,
+                ChildSlot::Entry(idx) => {
+                    Arc::make_mut(&mut entries).remove(idx);
+                }
+            }
+            let child =
+                self.write_dirtied(ws, page_id, |id| internal_page(id, first_child, entries));
+            return self.cow_propagate_up_ws(ws, path, child, Vec::new());
+        }
+        Ok(NULL_PAGE_ID)
+    }
+
+    /// Take out each level near the root whose every page names a single child, returning
+    /// the new root. Such a level divides nothing, and every write copies a page of it.
+    ///
+    /// This is what gives back the levels of a band of entries that went away
+    /// (`DROP TABLE`, `TRUNCATE`): its removed leaves leave a chain of single-child pages
+    /// on either side of it. A level goes whole, so every leaf stays at one depth and
+    /// only a root that fills adds a level. One level with a page that divides anything
+    /// is kept.
+    ///
+    /// The walk stops at the leaves or at a level of more than [`IDLE_LEVEL_PAGES_MAX`]
+    /// pages, so idle levels below one that wide stay. Each level it keeps is wider than
+    /// the one above, which bounds the pages it keeps in hand; a dropped level costs its
+    /// own pages once.
+    fn drop_idle_levels_ws(&self, ws: &mut BatchWorkingSet, root: PageId) -> PageId {
+        if root == NULL_PAGE_ID {
+            return root;
+        }
+        let mut visited = Visited::new();
+        let mut kept = Vec::new();
+        let mut dropped = false;
+        let mut level = vec![root];
+        'walk: while level.len() <= IDLE_LEVEL_PAGES_MAX {
+            let mut pages = Vec::with_capacity(level.len());
+            for &id in &level {
+                // A page off the batch's own path that cannot be read, or is reached
+                // twice, ends the walk and not the batch: the levels above it are whole,
+                // and a read that needs the page refuses it.
+                if visited.enter(id).is_err() {
+                    break 'walk;
+                }
+                let Ok(Page::Internal {
+                    first_child,
+                    entries,
+                    ..
+                }) = ws.get(self.store.as_ref(), id)
+                else {
+                    break 'walk;
+                };
+                pages.push((id, first_child, entries));
+            }
+            level = pages
+                .iter()
+                .flat_map(|(_, first_child, entries)| {
+                    std::iter::once(*first_child).chain(entries.iter().map(|e| e.child))
+                })
+                .collect();
+            if pages.iter().all(|(_, _, entries)| entries.is_empty()) {
+                for (id, ..) in pages {
+                    ws.drop_page(self.store.as_ref(), id);
+                }
+                dropped = true;
+            } else {
+                kept.push(pages);
+            }
+        }
+        if !dropped {
+            return root;
         }
 
-        // Propagate changes up (simplified: no rebalancing).
-        Ok(Some(self.cow_propagate_up_ws(
-            ws,
-            path,
-            new_leaf_id,
-            Vec::new(),
-        )?))
+        // `level` is what the lowest kept level now names, in order; rewrite upward each
+        // page whose children changed.
+        while let Some(pages) = kept.pop() {
+            let mut children = level.into_iter();
+            level = Vec::with_capacity(pages.len());
+            for (id, old_first, mut entries) in pages {
+                let first_child = children.next().unwrap_or(old_first);
+                let mut changed = first_child != old_first;
+                for (idx, child) in children.by_ref().take(entries.len()).enumerate() {
+                    if entries[idx].child != child {
+                        Arc::make_mut(&mut entries)[idx].child = child;
+                        changed = true;
+                    }
+                }
+                level.push(if changed {
+                    self.write_dirtied(ws, id, |id| internal_page(id, first_child, entries))
+                } else {
+                    id
+                });
+            }
+        }
+        level[0]
     }
 
     /// Find leaf page with full path from a specific root, reading through the
@@ -1734,6 +1899,18 @@ impl CowBtree {
         new_id
     }
 
+    /// Write a fresh internal page over `first_child` and `entries`, returning its id.
+    fn new_internal_ws(
+        &self,
+        ws: &mut BatchWorkingSet,
+        first_child: PageId,
+        entries: Vec<InternalEntry>,
+    ) -> PageId {
+        let id = self.store.allocate();
+        ws.insert_created(internal_page(id, first_child, Arc::new(entries)));
+        id
+    }
+
     /// Grow a fresh root over the splits that bubbled past the old root: a new
     /// internal node with `first_child` on the left and the separators as its
     /// entries. If they do not fit one page, the new node is split too and the loop
@@ -1754,14 +1931,7 @@ impl CowBtree {
             if !internal_entries_fit(&entries) {
                 splits = self.split_internal_ws(ws, &mut entries);
             }
-            let root_id = self.store.allocate();
-            let mut header = PageHeader::new(root_id, PageFlags::Internal);
-            header.count = entries.len() as u16;
-            ws.insert_created(Page::Internal {
-                header,
-                first_child,
-                entries: Arc::new(entries),
-            });
+            let root_id = self.new_internal_ws(ws, first_child, entries);
             if splits.is_empty() {
                 return root_id;
             }
@@ -1788,14 +1958,7 @@ impl CowBtree {
         for &cut in cuts.iter().rev() {
             let mut tail: Vec<InternalEntry> = entries.drain(cut..).collect();
             let promoted = tail.remove(0);
-            let id = self.store.allocate();
-            let mut header = PageHeader::new(id, PageFlags::Internal);
-            header.count = tail.len() as u16;
-            ws.insert_created(Page::Internal {
-                header,
-                first_child: promoted.child,
-                entries: Arc::new(tail),
-            });
+            let id = self.new_internal_ws(ws, promoted.child, tail);
             splits.push((promoted.key, id));
         }
         splits.reverse();
@@ -1867,13 +2030,18 @@ impl CowBtree {
             // the original leaf's successor).
             let mut next = header.next_or_reserved;
             let mut splits: CowSplit = Vec::with_capacity(pieces.len());
-            for piece in pieces.into_iter().rev() {
+            while let Some(piece) = pieces.pop() {
+                let left = pieces.last().unwrap_or(entries_vec);
+                let separator = left.last().map_or_else(
+                    || piece[0].key.clone(),
+                    |last| BtreeKey::separator(&last.key, &piece[0].key),
+                );
                 let id = self.store.allocate();
                 let mut piece_header = PageHeader::new(id, PageFlags::Leaf);
                 piece_header.count = piece.len() as u16;
                 piece_header.next_or_reserved = next;
                 next = id;
-                splits.push((piece[0].key.clone(), id));
+                splits.push((separator, id));
                 ws.insert_created(Page::Leaf {
                     header: piece_header,
                     entries: Arc::new(piece),
@@ -1913,15 +2081,15 @@ impl CowBtree {
 
     /// CoW delete from leaf against the working set.
     ///
-    /// Returns `(deleted, new_leaf_id)`. On a hit the leaf is dirtied in `ws`
-    /// (in place if created in this batch, else copied once); on a miss nothing
-    /// is dirtied and the original id is returned.
+    /// On a hit the leaf is dirtied in `ws` (in place if created in this batch, else
+    /// copied once), or dropped when the entry was its last; on a miss nothing is
+    /// dirtied.
     fn cow_delete_leaf_ws(
         &self,
         ws: &mut BatchWorkingSet,
         leaf_id: PageId,
         key: &BtreeKey,
-    ) -> Result<(bool, PageId)> {
+    ) -> Result<LeafDelete> {
         let leaf = ws.take_for_write(self.store.as_ref(), leaf_id)?;
 
         let Page::Leaf {
@@ -1940,6 +2108,10 @@ impl CowBtree {
             if let LeafValue::Overflow(r) = removed.value {
                 self.release_chain(ws, r)?;
             }
+            if entries.is_empty() {
+                ws.drop_page(self.store.as_ref(), leaf_id);
+                return Ok(LeafDelete::Emptied);
+            }
 
             let new_leaf_id = self.write_dirtied(ws, leaf_id, |id| {
                 let mut new_header = PageHeader::new(id, PageFlags::Leaf);
@@ -1951,7 +2123,7 @@ impl CowBtree {
                 }
             });
 
-            Ok((true, new_leaf_id))
+            Ok(LeafDelete::Rewritten(new_leaf_id))
         } else {
             // Delete miss: nothing changed. `take_for_write` *removed* a created
             // page from `pages`, so restore it unchanged (a pre-batch page was
@@ -1959,7 +2131,7 @@ impl CowBtree {
             if ws.is_created(leaf_id) {
                 ws.insert_created(Page::Leaf { header, entries });
             }
-            Ok((false, leaf_id))
+            Ok(LeafDelete::Missed)
         }
     }
 
@@ -2034,31 +2206,15 @@ impl CowBtree {
 
                     // Left internal node reuses the parent id if it was created
                     // in this batch; otherwise copy-on-first-write.
-                    current_new_child = self.write_dirtied(ws, parent_id, |id| {
-                        let mut new_left_header = PageHeader::new(id, PageFlags::Internal);
-                        new_left_header.count = entries.len() as u16;
-                        Page::Internal {
-                            header: new_left_header,
-                            first_child,
-                            entries,
-                        }
-                    });
+                    current_new_child = self
+                        .write_dirtied(ws, parent_id, |id| internal_page(id, first_child, entries));
                     continue;
                 }
             }
 
             // No split: write back the rewritten internal node.
-            let new_internal_id = self.write_dirtied(ws, parent_id, |id| {
-                let mut new_header = PageHeader::new(id, PageFlags::Internal);
-                new_header.count = entries.len() as u16;
-                Page::Internal {
-                    header: new_header,
-                    first_child,
-                    entries,
-                }
-            });
-
-            current_new_child = new_internal_id;
+            current_new_child =
+                self.write_dirtied(ws, parent_id, |id| internal_page(id, first_child, entries));
         }
 
         // If splits still bubble past the old root (or the modified page was the

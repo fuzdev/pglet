@@ -338,6 +338,7 @@ inside a table.
 | 183 | a `$N` whose type 18.6 takes from the other operand of `IN (…)`, `= ANY (ARRAY[…])`, `IN (SELECT …)` or `AT TIME ZONE`, or from an `IS TRUE` test — `SELECT $1 IN (1, 2)` | `ParameterDescription` OID `0`; a text `Bind` of `1` then answers `42883 text = integer` (`0A000` for `AT TIME ZONE`) | the other side's type (`23`, `20`, `1184`, `16`), and the answer | silent in the report, loud on the value path where the list is typed | — none | takes its type from the other operand |
 | 341 | a `$N` operand of an arithmetic operator beside an operand nesting more than six operators, or in a pair 18.7 refuses at `Parse` — two unknown operands (`$1 + $2`), `date + $1`, `float8 % $1`, `$1 / interval` | untyped (`ParameterDescription` OID `0`), refused at execute: `42804 operator + requires numeric operands`, `42883` for the `%` | the deep operand's type; `42725 operator is not unique` (`42883` for `%` and `/`) at `Parse` | loud — another code, at another step | — none; the harness binds with the OIDs the server reports | types a parameter across an arithmetic operator |
 | ~~345~~ | **closed** — a `$N` only a read-only `WITH` query the statement never reads holds — `WITH x AS (SELECT $1::jsonb AS a) SELECT 1` | was not counted (native `08P01` at `Bind`; the wasm binding refusing an object or array); now counted and typed from the query | counted and typed from the CTE (`{jsonb}`), the value read through that type | closed | `params/unread_cte_param_*`; `pglet_wasm_test.ts`'s unread-`WITH` test | counted no parameter of an unread `WITH` query |
+| 346 | a commit on the file store while the free list is long — after a `DROP TABLE` or `DELETE` that freed many pages | every commit rewrites the whole list: an unrelated insert took 70 µs before 400 rows of a 2.3 KB indexed value, and 896 µs after their table was dropped | not the oracle's to answer — time, not rows | silent — time, not data | — none | rewrites the whole free list |
 | 184 | an operator 18.6 resolves and pglet implements nothing for — `1 & 1`, `5 # 3`, `1 \| 2`, `jsonb #- '{a}'`, `jsonb @? '$.a'`, `@@`, prefix `~ 5`, `<->`, and `U&"x"`, whose `&` is now an operator rather than a name | `42883 operator does not exist: <left> <op> <right>`, at the statement's analysis | the operator's answer (`1`, `6`, `3`, `{}`, `t`, `t`, `-6`, `1.41…`) — and for `U&"x"` the identifier `x` | loud — an error where 18.6 answers | `operators/generic_operator_*.sql` (the refusal, its message, the prefix form and the trailing-sign rules) | operator pglet implements nothing for |
 | ~~58~~ | **closed** — a `sum`/`min`/`max` whose argument the executor walk types `text`, over a FROM whose relations are **all zero-column**, and any aggregate over the column such a projection emits | **closed** — the simple leg declared `701` over a `text` value against `Describe`'s `25`, and an enclosing aggregate's gate read that guess, so `sum`/`avg` answered one NULL row | `25` on both legs; `42883 function sum(text) does not exist` for the enclosing aggregate | closed — the residual is not this arm's: `sum(NULL)`/`avg(NULL)` answer a NULL row against 18.6's `42725`; `sum('abc')` is `42883` | `select/zero_column_relation_aggregate_declared_types.sql` + `select/zero_column_relation_sum_over_text_loud.sql`, and `executor::walker_pins`'s merged cell C | A zero-column relation reached an arm recorded dead |
 | ~~59~~ | **closed** — `SELECT *` over a **zero-column relation** | the simple leg sent **no `RowDescription` and no `DataRow`s** under command tag `SELECT 2`; the extended leg answered `NoData` and then two zero-column `DataRow`s | an empty `RowDescription` (`fields=0`) plus two zero-column `DataRow`s, on **both** legs | closed — and with it the aborted-block `Describe` gate (`resultDesc != NULL`); the residual is rows 63 and 64, neither this rule's | `select/zero_column_relation_star.sql`, its **text** leg only, plus three raw-frame tests in `crates/pglet_server`'s `handlers::tests` the harness cannot reach | Closed: the zero-column result set is not described |
@@ -383,7 +384,7 @@ inside a table.
 | ~~206~~ | **closed** — an `apply_batch` that fails after allocating page ids, for a reason other than an overfull page | every error path returns the batch's fresh ids to the free list; a refused write the store survives (row 208) hands them back on the file store too | not comparable | closed | `a_batch_whose_write_or_flush_fails_publishes_nothing_and_frees_its_pages` (`cow/tests.rs`); `a_failed_batch_leaks_no_page` (`durability.rs`) | no root reaches those ids |
 | 207 | a recovered free list naming an id the adopted tree reaches — a crafted, checksum-valid chain | open trusts it: a live page is handed out and overwritten | not comparable | silent; a repeated id or a chain page's own id is now dropped at open | — the dropping half: `a_recovered_free_list_hands_each_id_out_once` | trusted not to hold live ids |
 | ~~208~~ | **closed** — a commit whose durable write fails — the meta slot's write, a page write or an `fsync` — on the file store | a refusal the statement can drop answers `53100`/`58030` and the store serves on; any other answers that, then `57P02` on every connection until a reopen (the server ends each, and reopens the store for the next) | a data file it cannot extend is an `ERROR` (`53100`); a failed WAL write or fsync is a `PANIC`, then crash recovery | closed class; residual: a refused write fails the store where 18.6 answers an `ERROR` — a commit whose only write is the catalog (DDL alone, a lone `nextval`, autocommit too), an autocommit catalog-writing statement, a block that dropped or built a table or index, a rollback's own write | `durability.rs`'s `a_refused_write_without_ddl_fails_the_store_only_past_its_own_published_batch` and `a_refused_write_that_cannot_be_dropped_is_refused_until_a_reopen`; `connection.rs`'s `a_failed_durable_write_ends_every_connection` | still took effect |
-| 209 | a delete that empties a B+tree leaf — `DROP TABLE`, a `DELETE` or `TRUNCATE` of every row, a queue deleting its oldest row one at a time | the empty leaf stays in the tree: 200 of 201 leaves empty after 100 create/fill/drop cycles, 322 of 333 after a 3 000-row queue | not the oracle's to answer — space, not rows | silent — space, not data | — none | leaves the empty leaf in the tree |
+| ~~209~~ | **closed** — a delete that empties a B+tree leaf — `DROP TABLE`, a `DELETE` or `TRUNCATE` of every row, a queue deleting its oldest row one at a time | the leaf leaves the tree, with any ancestor left naming no child and any level near the root whose every page names one: the same cycles and queue leave no empty leaf | not the oracle's to answer — space, not rows | closed class; residual: pages that run low without emptying are not merged, and a tree deep under long values stays so while some of them stay | `an_emptied_leaf_leaves_the_tree` (`crates/pglet/tests/durability.rs`); `a_dropped_band_leaves_no_page_and_no_level`, `filling_and_draining_does_not_deepen_the_tree` and `random_deletes_agree_with_a_map_and_leak_no_page` (`cow/tests.rs`) | goes whole |
 
 **Harness limits**
 
@@ -18517,27 +18518,27 @@ inside a table.
   another connection committed during the block, nothing of the block durable (row 211). It is still an `ERROR` on its connection, where 18.6's `PANIC`
   ends the connection; the server ends it at its next message (`57P02`).
 
-- **209 · A delete that empties a B+tree leaf leaves the empty leaf in the tree.** Read in the
-  source: `cow_delete_leaf_ws` removes the entry and writes the leaf back whatever it holds,
-  and no path removes an empty leaf from its parent or merges it into a sibling (the write
-  path's own comment: "simplified: no rebalancing"). A row's key
-  is its table id and a row id that only grows, and a dropped table's id is not reused, so in
-  the workloads measured no later write lands in an emptied leaf's key range. Measured on the
-  file store (debug, after the retired-log repair), a clean close audited: 100 cycles of
-  `CREATE TABLE x`, 20 rows of 300 characters, then `DROP TABLE x` — or `DELETE FROM x`, or
-  `TRUNCATE x`, over a table created once — each leave 201 leaves of which 200 are empty, and
-  no page leaked; a queue of 200-character rows, 3 000 inserts each deleting the row 100
-  back, leaves 333 leaves of which 322 are empty. Measured earlier, 300 drop cycles left 600
-  of 601 leaves empty, and a queue keeping 10 rows none — its rows fit one leaf, the one leaf
-  it holds at close, which is why it once read as
-  a batch-only shape. About 4 KiB of file per emptied leaf, the space of the per-test create-and-drop
-  fixture pattern, and the in-memory store holds the same pages in memory (inferred: one
-  tree code for both stores, not run).
+- **~~209~~ · Closed — a delete that empties a B+tree leaf left the empty leaf in the tree.**
+  `cow_delete_leaf_ws` wrote the leaf back whatever it held, so each emptied leaf kept about
+  4 KiB of file, and its separators kept their levels. Measured then on the file store: 100
+  cycles of `CREATE TABLE x`, 20 rows of 300 characters, then `DROP TABLE x`, or
+  `DELETE FROM x`, or `TRUNCATE x`, each left 200 of 201 leaves empty, and a queue of 3 000
+  inserts each deleting the row 100 back left 322 of 333. The levels cost more than the
+  space. Over long equal keys (500 rows of one 2 KB `text` value under a B-tree) the tree is
+  hundreds of pages deep, and every later write on that database went on copying such a path
+  after `DROP TABLE`: an unrelated insert took about 28 times as long as before the fill.
 
-  Silent, as space: no row is wrong. Not repaired: removing an empty leaf means removing
-  its separator from the parent and handling a parent left with its first child alone, up
-  to the root — a change to the tree's structure beyond the batch that empties the leaf.
-  No guard.
+  An emptied leaf is now dropped: its parent stops naming it (`CowBtree::remove_child_ws`)
+  and an ancestor left naming no child is dropped in turn. Then a level near the root whose
+  every page names a single child goes whole (`drop_idle_levels_ws`), so every leaf stays at
+  one depth. A store that already holds emptied leaves keeps them until a dump and restore.
+
+  **Residual: pages that run low without emptying are not merged**, as 18.6's B-tree doesn't
+  merge them either. And while rows of one long value are there, added in order, the tree over
+  them stays deep, since no separator shorter than the value divides them; 18.6 stores such
+  a value once per posting list. Deleting most of such rows leaves the idle levels that sit
+  below a level wider than the walk reads (`IDLE_LEVEL_PAGES_MAX`): 400 rows of a 2 KB value,
+  nine in ten deleted, went from 361 levels to 113.
 
 - **167 · A parenthesized query's own clauses are applied before the clauses written after
   it, where 18.6 merges the two.** `gram.y`'s `insertSelectOptions` moves an `ORDER BY`,
@@ -23216,3 +23217,11 @@ inside a table.
   `…_beside_body_param`, `…_typed_ahead_of_body`, `…_through_unread_reader`, `…_limit`,
   `…_null_test_refused`; the wasm suite's unread-`WITH` test holds the object, array and
   `22P02` members.
+
+- **346 · A commit on the file store rewrites the whole free list.** `save_state` writes
+  every free page id to a fresh chain, so a commit's cost grows with the pages freed and not
+  yet reused, whatever the commit changed. Measured in process on the file store, 400 rows
+  of one 2.3 KB value under a B-tree index: an unrelated insert takes 70 µs before the fill
+  and 896 µs after `DROP TABLE`, with about 81 000 pages free and the tree back to 2 levels.
+  Writes that reuse the pages shorten the list. **Silent**, as time: no row is wrong. The
+  in-memory store has no list to write. No guard.

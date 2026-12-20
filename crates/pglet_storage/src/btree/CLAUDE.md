@@ -175,6 +175,14 @@ same store runs on both targets.
   batches, is not caught — the store trusts that each page has one referrer. A chain
   is shared between the leaf versions that reference it
   and between a store and its fork, both by id; it is never mutated.
+- **No empty leaf, one depth**: a delete that empties a leaf drops it and any ancestor left
+  naming no child (`remove_child_ws`). An ancestor left naming one child stays, as a split's
+  single-child piece does: that keeps every leaf at one depth, and leaves a page with room
+  for the next separator. A batch that removed a page then takes out each level near the
+  root whose every page names one child (`drop_idle_levels_ws`), whole, so the depth stays
+  one. Letting a single child replace its page alone was tried and is wrong: a later fill
+  splits a shallow leaf straight into the root, and each fill and drain adds a level. Pages
+  that merely run low are not merged.
 - **Byte-aware split**: because keys vary in length, *whether* a node splits is
   **byte-budgeted** (`leaf_entries_fit` / `internal_entries_fit` measure the
   serialized page against `DATA_SIZE`), with a hard `MAX_ENTRIES_PER_PAGE` count cap
@@ -183,8 +191,9 @@ same store runs on both targets.
   right, so a node splits into as many pieces as it takes for each to fit — a two-way
   cut cannot always, once an entry is over half a page. An internal node promotes the
   entry at each cut, so a piece may hold only its `first_child`, and the root grows as
-  many levels as its separators need in one batch. What makes every piece fit is
-  `apply_batch`'s up-front refusal of an entry that does not fit a page alone and of a
+  many levels as its separators need in one batch. A leaf split's separator is cut to the
+  shortest key that divides the two leaves (`BtreeKey::separator`), which is why an
+  internal key may be no entry's. What makes every piece fit is `apply_batch`'s up-front refusal of an entry that does not fit a page alone and of a
   key over `MAX_KEY_LEN` (4 044 bytes — the most an internal page can carry as a
   separator beside its `first_child`). **Neither page store accepts a page that does
   not fit**: `CowPageStore::put` checks the size it never serializes

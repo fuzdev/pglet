@@ -74,8 +74,10 @@ const CHILD_SIZE: usize = 8;
 /// internal page must hold at least one separator beside its `first_child`:
 /// `first_child` (8) + `[key_len]` (4) + the key + its child pointer (8) must fit
 /// [`DATA_SIZE`], so a key is at most `4064 - 20 = 4044` bytes. A longer key cannot
-/// be stored without key overflow or separator truncation, neither of which pglet
-/// has, so `CowBtree::apply_batch` refuses it before it touches the tree.
+/// be stored without key overflow, which pglet does not have: a separator is cut short
+/// where that still divides the leaves (`BtreeKey::separator`), but between two entries
+/// of one value it is the whole key. So `CowBtree::apply_batch` refuses it before it
+/// touches the tree.
 pub const MAX_KEY_LEN: usize = DATA_SIZE - CHILD_SIZE - KEY_LEN_PREFIX - CHILD_SIZE;
 
 /// Byte size of the `u32` length prefix that precedes each leaf value.

@@ -3347,6 +3347,79 @@ fn a_reopened_store_accounts_for_every_page() {
     }
 }
 
+/// One turn of a workload, given its number.
+type Turn = Box<dyn Fn(&mut Database, usize)>;
+
+/// A leaf a delete empties leaves the tree (`EDGES.md` row 209): however many times a
+/// fixture fills a table and empties it, or a queue turns over, the closed store's tree
+/// holds the pages it held after the first few.
+#[test]
+fn an_emptied_leaf_leaves_the_tree() {
+    let fill = |table: &str| {
+        let rows: Vec<String> = (0..20)
+            .map(|k| format!("({k}, '{}')", text(k, 300)))
+            .collect();
+        format!("INSERT INTO {table} VALUES {}", rows.join(", "))
+    };
+    let create = "CREATE TABLE x (id INT, v TEXT)";
+    let cycle = |empty: &'static str| {
+        move |db: &mut Database, _: usize| {
+            for sql in [&fill("x"), empty] {
+                db.execute(sql).unwrap();
+            }
+        }
+    };
+    let workloads: [(&str, &str, Turn); 4] = [
+        (
+            "drop",
+            "SELECT 1",
+            Box::new(move |db, _| {
+                for sql in [create, &fill("x"), "DROP TABLE x"] {
+                    db.execute(sql).unwrap();
+                }
+            }),
+        ),
+        ("delete", create, Box::new(cycle("DELETE FROM x"))),
+        ("truncate", create, Box::new(cycle("TRUNCATE x"))),
+        (
+            "queue",
+            create,
+            Box::new(|db, turn| {
+                for id in turn * 20..(turn + 1) * 20 {
+                    db.execute(&format!(
+                        "INSERT INTO x VALUES ({id}, '{}')",
+                        text(id as u64, 200)
+                    ))
+                    .unwrap();
+                    if id >= 40 {
+                        db.execute(&format!("DELETE FROM x WHERE id = {}", id - 40))
+                            .unwrap();
+                    }
+                }
+            }),
+        ),
+    ];
+    for (name, setup, step) in workloads {
+        let live_after = |turns: usize| {
+            let io = RecordingBlockIo::new();
+            let mut db = open_database(Box::new(io.clone()));
+            db.execute(setup).unwrap();
+            for turn in 0..turns {
+                step(&mut db, turn);
+            }
+            drop(db);
+            let audit = audit_image(&io.image()).expect("the closed store opens");
+            assert!(audit.leaked().is_empty(), "{name}: {:?}", audit.leaked());
+            audit.live.len()
+        };
+        let (few, many) = (live_after(5), live_after(40));
+        assert!(
+            many <= few + 2,
+            "{name}: {few} pages after 5 turns, {many} after 40"
+        );
+    }
+}
+
 /// Bytes written by the last 100 of `commits` one-row `UPDATE`s, over a 200-row table,
 /// with another connection holding an open block — a snapshot — for the whole run when
 /// `idle` is set.

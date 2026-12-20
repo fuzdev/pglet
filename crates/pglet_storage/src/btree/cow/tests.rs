@@ -1059,9 +1059,10 @@ fn entries_no_two_way_cut_fits_split_three_ways() {
     }
 }
 
-/// Separators long enough that an internal page holds only one of them force the
-/// internal levels to split k ways and the root to grow more than one level in a
-/// single batch — every page must still fit and every key read back.
+/// Separators long enough that an internal page holds only one of them (values that
+/// differ only at their end, so no separator can be cut short) force the internal levels
+/// to split k ways and the root to grow more than one level in a single batch — every
+/// page must still fit and every key read back.
 #[test]
 fn long_separators_split_internal_pages_and_grow_the_root() {
     let tree = CowBtree::new();
@@ -1069,8 +1070,8 @@ fn long_separators_split_internal_pages_and_grow_the_root() {
     let keys: Vec<Vec<u8>> = (0..40u8)
         .map(|i| {
             let mut v = vec![b'k'; 3000];
-            v[0] = b'a' + i % 26;
-            v[1] = b'a' + i / 26;
+            v[2998] = b'a' + i % 26;
+            v[2999] = b'a' + i / 26;
             v
         })
         .collect();
@@ -1080,12 +1081,7 @@ fn long_separators_split_internal_pages_and_grow_the_root() {
     tree.apply_batch(batch).unwrap();
     assert_every_reachable_page_fits(&tree);
     // One separator per internal page: forty leaves need more than two internal levels.
-    let mut height = 1;
-    let mut id = tree.current_root();
-    while let Some(Page::Internal { first_child, .. }) = tree.store().get(id).unwrap() {
-        height += 1;
-        id = first_child;
-    }
+    let height = height(&tree);
     assert!(
         height >= 4,
         "the root must grow several levels, got height {height}"
@@ -1947,4 +1943,375 @@ fn the_last_key_in_a_range_is_the_range_scans_last() {
             "[{start:?}, {end:?})"
         );
     }
+}
+
+/// The tree's pages, chains included, with the shape every batch leaves checked: no leaf
+/// is empty, and every leaf is at one depth.
+fn assert_tree_shape(tree: &CowBtree) -> u64 {
+    if tree.current_root() == NULL_PAGE_ID {
+        return 0;
+    }
+    let height = height(tree);
+    let mut stack = vec![(tree.current_root(), 1)];
+    while let Some((id, level)) = stack.pop() {
+        match tree.store().get(id).unwrap().expect("reachable page") {
+            Page::Internal {
+                first_child,
+                entries,
+                ..
+            } => {
+                stack.push((first_child, level + 1));
+                stack.extend(entries.iter().map(|e| (e.child, level + 1)));
+            }
+            Page::Leaf { entries, .. } => {
+                assert!(!entries.is_empty(), "leaf {id} is empty");
+                assert_eq!(level, height, "leaf {id} is not at the tree's one depth");
+            }
+            page => panic!("not a tree page: {page:?}"),
+        }
+    }
+    assert_every_reachable_page_fits(tree) as u64
+}
+
+/// The levels from the root to the deepest leaf.
+fn height(tree: &CowBtree) -> usize {
+    let mut stack = vec![(tree.current_root(), 1)];
+    let mut height = 0;
+    while let Some((id, level)) = stack.pop() {
+        height = height.max(level);
+        if let Some(Page::Internal {
+            first_child,
+            entries,
+            ..
+        }) = tree.store().get(id).unwrap()
+        {
+            stack.push((first_child, level + 1));
+            stack.extend(entries.iter().map(|e| (e.child, level + 1)));
+        }
+    }
+    height
+}
+
+/// A band of entries that goes away takes its pages and its levels with it. Equal long
+/// values leave the separators no shorter than the values, the shape that makes a tree
+/// deepest.
+#[test]
+fn a_dropped_band_leaves_no_page_and_no_level() {
+    let tree = CowBtree::new();
+    for row_id in 0..20 {
+        tree.insert(BtreeKey::new(1, row_id), vec![Value::Int4(1)])
+            .unwrap();
+    }
+    tree.insert(BtreeKey::sys_catalog(0), vec![Value::Int4(2)])
+        .unwrap();
+    tree.vacuum();
+    let before = live_pages(&tree);
+    let value = vec![b'x'; 2048];
+    for row_id in 0..100 {
+        tree.insert(BtreeKey::index(7, &value, row_id), Vec::new())
+            .unwrap();
+    }
+    let probe = BtreeKey::new(1, 3);
+    assert!(height(&tree) > 5, "the band makes the tree deep");
+    let snapshot = tree.snapshot();
+
+    let mut batch = BatchChanges::new();
+    for row_id in 0..100 {
+        batch.delete(BtreeKey::index(7, &value, row_id));
+    }
+    assert_eq!(tree.apply_batch(batch).unwrap(), 100);
+    assert!(height(&tree) <= 2, "the levels went with the band");
+    assert_eq!(assert_tree_shape(&tree), 3, "a root over two leaves");
+    assert_eq!(tree.scan_table(1).unwrap().len(), 20);
+
+    // The snapshot still reads the band, and its pages are free once it lets go.
+    assert_eq!(
+        tree.index_scan_at_root(snapshot.root, 7, &value)
+            .unwrap()
+            .len(),
+        100
+    );
+    tree.release_snapshot_and_vacuum(&snapshot);
+    tree.insert(probe, vec![Value::Int4(3)]).unwrap();
+    tree.vacuum();
+    assert!(live_pages(&tree) <= before + 2, "{}", live_pages(&tree));
+}
+
+/// Every entry deleted, one at a time and in one batch, leaves the empty tree, which then
+/// takes a write as a new one does.
+#[test]
+fn deleting_every_entry_empties_the_tree() {
+    for batched in [false, true] {
+        let tree = CowBtree::new();
+        for round in 0..2 {
+            for row_id in 0..500 {
+                tree.insert(BtreeKey::new(1, row_id), big_row('r', 200))
+                    .unwrap();
+            }
+            let keys = (0..500).map(|row_id| BtreeKey::new(1, row_id));
+            if batched {
+                let mut batch = BatchChanges::new();
+                keys.for_each(|key| batch.delete(key));
+                assert_eq!(tree.apply_batch(batch).unwrap(), 500);
+            } else {
+                for key in keys {
+                    assert!(tree.delete(&key).unwrap().is_some());
+                }
+            }
+            assert_eq!(tree.current_root(), NULL_PAGE_ID, "round {round}");
+            assert!(tree.scan_table(1).unwrap().is_empty());
+            assert_eq!(tree.get(&BtreeKey::new(1, 0)).unwrap(), None);
+            tree.vacuum();
+        }
+    }
+}
+
+/// Random inserts, deletes and band drops, batched and not, against a sorted map: the
+/// answers agree, a held snapshot's too, deletes leave no empty leaf and one depth, and every page allocated is either in the
+/// tree or free once nothing older is read. Values share long prefixes and repeat, so
+/// separators are cut at every length and not at all.
+#[test]
+fn random_deletes_agree_with_a_map_and_leak_no_page() {
+    use std::collections::BTreeMap;
+    for seed in 1..=60u64 {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let tree = CowBtree::new();
+        let mut model: BTreeMap<Vec<u8>, (BtreeKey, Vec<Value>)> = BTreeMap::new();
+        let mut held_snapshots = Vec::new();
+        for step in 0..120 {
+            let mut batch = BatchChanges::new();
+            // Deletes run before inserts in a batch, so the model takes them first.
+            let drop_band = rng.below(12) == 0;
+            let band = 2 + rng.below(3) as u32;
+            let doomed: Vec<Vec<u8>> = model
+                .iter()
+                .filter(|(_, (key, _))| match key {
+                    BtreeKey::Index { index_id, .. } if drop_band => *index_id == band,
+                    _ => rng.below(if step % 40 > 25 { 2 } else { 9 }) == 0,
+                })
+                .map(|(encoded, _)| encoded.clone())
+                .collect();
+            for encoded in doomed {
+                let (key, _) = model.remove(&encoded).unwrap();
+                batch.delete(key);
+            }
+            for _ in 0..rng.below(12) {
+                let row_id = rng.below(400);
+                let (key, value) = if rng.below(3) == 0 {
+                    let len = [10, 900, 3 * DATA_SIZE][rng.below(3) as usize];
+                    (BtreeKey::new(1, row_id), big_row('d', len))
+                } else {
+                    let mut bytes = vec![b'p'; rng.below(2600) as usize];
+                    bytes.extend((0..rng.below(4)).map(|_| [0, b'p', b'q'][rng.below(3) as usize]));
+                    let index_id = 2 + rng.below(3) as u32;
+                    (BtreeKey::index(index_id, &bytes, row_id), Vec::new())
+                };
+                model.insert(key.encode(), (key.clone(), value.clone()));
+                batch.insert(key, value);
+            }
+            if rng.below(2) == 0 {
+                tree.apply_batch(batch).unwrap();
+            } else {
+                for key in batch.deletes {
+                    assert!(tree.delete(&key).unwrap().is_some(), "seed {seed}");
+                }
+                for (key, value) in batch.inserts {
+                    tree.insert(key, value).unwrap();
+                }
+            }
+            let held = tree
+                .range_scan_at_root(
+                    tree.current_root(),
+                    &BtreeKey::new(0, 0),
+                    &BtreeKey::sys_catalog_start(),
+                )
+                .unwrap();
+            assert_tree_shape(&tree);
+            assert!(
+                held.iter().eq(model.values()),
+                "seed {seed} step {step}: the scan and the map disagree"
+            );
+            if let Some((key, value)) = model.values().nth(rng.below(50) as usize) {
+                assert_eq!(tree.get(key).unwrap().as_ref(), Some(value), "seed {seed}");
+            }
+
+            // A page a batch drops is still an older snapshot's, until that lets go.
+            if held_snapshots.len() < 3 && rng.below(6) == 0 {
+                held_snapshots.push((tree.snapshot(), model.clone()));
+            }
+            for (snapshot, model) in &held_snapshots {
+                let held = tree
+                    .range_scan_at_root(
+                        snapshot.root,
+                        &BtreeKey::new(0, 0),
+                        &BtreeKey::sys_catalog_start(),
+                    )
+                    .unwrap();
+                assert!(
+                    held.iter().eq(model.values()),
+                    "seed {seed} step {step}: a held snapshot changed"
+                );
+            }
+            if rng.below(8) == 0 && !held_snapshots.is_empty() {
+                let (snapshot, _) = held_snapshots.remove(0);
+                tree.release_snapshot_and_vacuum(&snapshot);
+            }
+        }
+        for (snapshot, _) in held_snapshots {
+            tree.release_snapshot(&snapshot);
+        }
+        let mut batch = BatchChanges::new();
+        for (key, _) in model.into_values() {
+            batch.delete(key);
+        }
+        tree.apply_batch(batch).unwrap();
+        assert_eq!(tree.current_root(), NULL_PAGE_ID);
+        tree.vacuum();
+        tree.insert(BtreeKey::new(1, 0), Vec::new()).unwrap();
+        tree.vacuum();
+        assert!(live_pages(&tree) <= 1, "seed {seed}: {}", live_pages(&tree));
+    }
+}
+
+/// Two bands dropped from around one that stays: each leaves a whole separator behind,
+/// more than one page holds, so the levels between can only go as levels.
+#[test]
+fn bands_dropped_around_a_kept_one_leave_no_level() {
+    let tree = CowBtree::new();
+    tree.insert(BtreeKey::sys_catalog(0), vec![Value::Int4(0)])
+        .unwrap();
+    let value = vec![b'x'; 2048];
+    for row_id in 0..100u64 {
+        for index_id in [7, 9] {
+            tree.insert(BtreeKey::index(index_id, &value, row_id), Vec::new())
+                .unwrap();
+        }
+        tree.insert(
+            BtreeKey::index(8, &row_id.to_be_bytes(), row_id),
+            Vec::new(),
+        )
+        .unwrap();
+    }
+    assert!(height(&tree) > 5, "the bands make the tree deep");
+    let mut batch = BatchChanges::new();
+    for row_id in 0..100u64 {
+        batch.delete(BtreeKey::index(7, &value, row_id));
+        batch.delete(BtreeKey::index(9, &value, row_id));
+    }
+    assert_eq!(tree.apply_batch(batch).unwrap(), 200);
+    assert!(height(&tree) <= 4, "height {}", height(&tree));
+    assert_tree_shape(&tree);
+    for row_id in 0..100u64 {
+        let key = BtreeKey::index(8, &row_id.to_be_bytes(), row_id);
+        assert!(tree.get(&key).unwrap().is_some(), "row {row_id}");
+    }
+}
+
+/// A table filled and drained over and over, one row of each round staying, keeps a tree
+/// as shallow as its rows need: taking pages out never makes a later fill add a level.
+#[test]
+fn filling_and_draining_does_not_deepen_the_tree() {
+    let tree = CowBtree::new();
+    tree.insert(BtreeKey::sys_catalog(0), vec![Value::Int4(0)])
+        .unwrap();
+    for round in 0..40u64 {
+        let rows = round * 1000..(round + 1) * 1000;
+        let mut batch = BatchChanges::new();
+        for row_id in rows.clone() {
+            batch.insert(BtreeKey::new(1, row_id), big_row('j', 900));
+        }
+        tree.apply_batch(batch).unwrap();
+        let mut batch = BatchChanges::new();
+        for row_id in rows.filter(|row_id| row_id % 1000 != 200) {
+            batch.delete(BtreeKey::new(1, row_id));
+        }
+        tree.apply_batch(batch).unwrap();
+        tree.vacuum();
+        assert!(
+            height(&tree) <= 4,
+            "round {round}: height {}",
+            height(&tree)
+        );
+    }
+    assert_tree_shape(&tree);
+    assert_eq!(tree.scan_table(1).unwrap().len(), 40);
+}
+
+/// Long values arriving in any order but the sorted one leave a tree far shallower than
+/// their count, even when they differ only at their end and no separator can be cut: a
+/// split leaves pages with room for the next separator.
+#[test]
+fn long_values_out_of_order_keep_a_shallow_tree() {
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    let mut order: Vec<u64> = (0..400).collect();
+    for i in (1..order.len()).rev() {
+        order.swap(i, rng.below(i as u64 + 1) as usize);
+    }
+    for order in [order, (0..400).rev().collect()] {
+        let tree = CowBtree::new();
+        for i in order {
+            let mut value = vec![b'x'; 2100];
+            value.extend_from_slice(&i.to_be_bytes());
+            tree.insert(BtreeKey::index(7, &value, i), Vec::new())
+                .unwrap();
+        }
+        assert!(height(&tree) <= 40, "height {}", height(&tree));
+        assert_tree_shape(&tree);
+    }
+}
+
+/// A leaf split promotes the cut separator, not the whole key: long values that differ
+/// early index in a few levels even in sorted order.
+#[test]
+fn long_values_that_differ_early_split_on_short_separators() {
+    let tree = CowBtree::new();
+    for i in 0..500u64 {
+        let mut value = i.to_be_bytes().to_vec();
+        value.resize(2048, b'x');
+        tree.insert(BtreeKey::index(7, &value, i), Vec::new())
+            .unwrap();
+    }
+    assert!(height(&tree) <= 4, "height {}", height(&tree));
+}
+
+/// A separator divides the two keys, is never longer than the right one, and is cut
+/// after the first byte that differs.
+#[test]
+fn a_separator_divides_its_keys_and_is_short() {
+    let values: [&[u8]; 9] = [
+        b"", b"\0", b"\0\0", b"\0\xff", b"a", b"a\0", b"aa", b"ab", b"\xff",
+    ];
+    let mut keys = vec![
+        BtreeKey::new(1, 0),
+        BtreeKey::new(1, 9),
+        BtreeKey::new(2, 0),
+        BtreeKey::sys_catalog(0),
+        BtreeKey::sys_table(4),
+    ];
+    for index_id in [1, 2] {
+        for value in values {
+            for row_id in [0, 1, u64::MAX] {
+                keys.push(BtreeKey::index(index_id, value, row_id));
+            }
+        }
+    }
+    keys.sort();
+    for (i, last) in keys.iter().enumerate() {
+        for first in &keys[i + 1..] {
+            let separator = BtreeKey::separator(last, first);
+            assert!(
+                last < &separator && &separator <= first,
+                "{last:?} {first:?}"
+            );
+            assert!(last.encode() < separator.encode(), "{last:?} {first:?}");
+            assert!(separator.encoded_len() <= first.encoded_len());
+        }
+    }
+    assert_eq!(
+        BtreeKey::separator(
+            &BtreeKey::index(1, b"shared-a-long-tail", 5),
+            &BtreeKey::index(1, b"shared-b-long-tail", 6)
+        ),
+        BtreeKey::index(1, b"shared-b", 0)
+    );
 }

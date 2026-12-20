@@ -348,6 +348,45 @@ impl BtreeKey {
         Self::sys_table(next_table_id)
     }
 
+    /// The key an internal page divides two leaves by, where `last` is the left one's
+    /// last key and `first` the right one's first: some `s` with `last < s <= first`.
+    ///
+    /// Between two index entries it is the shortest such key, `first`'s value cut after
+    /// the byte that tells it from `last`'s, with row id 0. An internal page then holds
+    /// many separators over long values too, instead of the one or two a whole value
+    /// leaves room for. Entries of one value differ in their row id alone, so nothing
+    /// shorter divides them and `first` is the answer, as it is for the other kinds,
+    /// whose keys are short.
+    #[must_use]
+    pub fn separator(last: &Self, first: &Self) -> Self {
+        let Self::Index {
+            index_id, value, ..
+        } = first
+        else {
+            return first.clone();
+        };
+        let cut = match last {
+            Self::Index {
+                index_id: last_id,
+                value: last_value,
+                ..
+            } if last_id == index_id => {
+                let shared = value
+                    .iter()
+                    .zip(last_value)
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                if shared == value.len() {
+                    return first.clone();
+                }
+                shared + 1
+            }
+            // The index's own band starts here.
+            _ => 0,
+        };
+        Self::index(*index_id, &value[..cut], 0)
+    }
+
     /// Get the table ID, or `None` for an index/system key.
     #[inline]
     pub const fn table_id(&self) -> Option<u32> {

@@ -1208,13 +1208,16 @@ savepoint copy below, whose B+tree column is also the wasm build's backend.
   by row and overwrites a row's earlier staged image, and the memory store writes in
   place. A cheaper copy needs no log: sharing `MemoryStorage`'s tables and copying them
   on write would make its level O(tables) plus the tables written. That isn't built.
-- **An emptied leaf is never reclaimed.** A delete that empties a leaf (`DROP TABLE`,
-  `TRUNCATE`, a `DELETE` of every row, a queue deleting its oldest row) writes the empty
-  leaf back, and no path removes it from its parent or merges it into a sibling. A row's
-  key is its table id plus a row id that only grows, and a dropped table's id isn't
-  reused, so in the workloads we measured no later write lands there. That's about
-  4 KiB of file per emptied leaf, which a per-test create-and-drop pattern accumulates.
-  It costs space, not rows (`EDGES.md` row 209).
+- **Pages that run low aren't merged.** A delete that empties a leaf takes it out of the
+  tree, with any level near the root that then divides nothing (`EDGES.md` row 209), but a
+  leaf left with one row stays.
+- **Many long indexed values that begin alike make the tree deep.** A separator is cut to
+  the shortest value that divides two leaves, but values that differ only near their end, or
+  not at all, leave it about whole, and past about 2 000 bytes only one fits a page. Added in
+  sorted order, as rows of one value are, they grow the tree a level every leaf, and each
+  write on the database then copies a path that long until they go. A
+  `jsonb` GIN index doesn't meet this, because it hashes a long string
+  ([arrays.md](arrays.md)).
 - **Two `dyn` hops per page** (`Box<dyn PageStore>` over `Box<dyn BlockIo>`).
   Negligible next to I/O. An enum over the closed `{memory, double-meta}` set would
   remove them if they ever show up in a profile.

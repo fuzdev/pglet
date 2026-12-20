@@ -60,6 +60,12 @@ released version under a fresh `## Unreleased` declaring a patch.
   PostgreSQL's `jsonb_ops` does: a string over about 4 000 characters is indexed (was
   `54000`), and long strings many rows share no longer slow every later write to the
   database; a store written by an earlier version is refused at open (store format `PGMX`)
+- fix: a delete that empties an index or table page removes the page, and the levels near the
+  root that no longer divide anything, so a database that had many rows under long keys
+  has as shallow a tree after `DROP TABLE`, `TRUNCATE` or a `DELETE` of them all as before
+  (each emptied page stayed for good, and every later write copied a path as deep)
+- perf: an index over long values that differ early keeps a shallow tree, its pages divided by
+  the shortest value that separates them rather than by whole values
 - fix: a declared constraint name a `NOT NULL` already holds is `42710` at `ADD CONSTRAINT`,
   `RENAME CONSTRAINT`, an index rename, `ADD COLUMN` and `CREATE TABLE` (was accepted)
 - fix: a `$N` held only by a `WITH` query nothing reads is counted and typed from its cast,

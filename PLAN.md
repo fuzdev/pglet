@@ -104,8 +104,7 @@ statement back (`53100`/`58030`, serving on), and otherwise answers the same cod
 the store: every later statement is `57P02` until a reopen reads the durable slot — the
 native server reopens for its next connection
 (`docs/storage.md` § Crash Recovery). Open rows around the store include a recovered free
-list trusted not to hold live ids (`EDGES.md` row 207), an emptied leaf never reclaimed
-(209), a reopen that holds an open block's DDL (211), a drawn sequence value re-issued
+list trusted not to hold live ids (`EDGES.md` row 207), a reopen that holds an open block's DDL (211), a drawn sequence value re-issued
 after a reopen (214), and a block's staged rows carried across `Database::into_parts`
 (216).
 

@@ -1642,7 +1642,7 @@ fn open_wrapper(path: &Path) -> Result<(BtreeStorageWrapper, Schema), String> {
 /// Drive SQL through the executor entry the oracle's `TestDb` uses, statement by
 /// statement against the live schema (so dependent DDL sees the prior statement).
 /// Autocommit writes land via the wrapper's `apply_batch` — a CoW root swap **with no
-/// metadata fsync** — so the churn is fast and its GC/vacuum effects are the point.
+/// metadata fsync** — so the churn is fast; [`save_and_vacuum`] makes it durable.
 fn exec_sql(
     sql: &str,
     w: &mut BtreeStorageWrapper,
@@ -1674,6 +1674,18 @@ fn update_account_inproc(
         "UPDATE account SET created_at='{ts}', status='{status}', meta='{{\"u\":{salt}}}'::jsonb WHERE id={id}"
     );
     exec_sql(&sql, w, schema, session)
+}
+
+/// Save the store's state, then collect: a file store frees a superseded page only once
+/// the durable version is past it, so a vacuum with nothing saved since frees nothing.
+fn save_and_vacuum(w: &BtreeStorageWrapper) -> Result<(), SoakError> {
+    let catalog = w
+        .persisted_catalog()
+        .map_err(|e| SoakError::Infra(format!("leg-b catalog: {e}")))?;
+    w.commit_metadata(catalog.to_vec())
+        .map_err(|e| SoakError::Infra(format!("leg-b save: {e}")))?;
+    let _ = w.vacuum();
+    Ok(())
 }
 
 fn leg_b(config: &Config, rec: &mut Recorder, base_secs: f64) -> Result<LegBReport, SoakError> {
@@ -1803,7 +1815,7 @@ fn leg_b(config: &Config, rec: &mut Recorder, base_secs: f64) -> Result<LegBRepo
     // moves is a vacuum that isn't reclaiming.
     w.rollback_transaction(99)
         .map_err(|e| SoakError::Invariant(format!("abandon rollback: {e}")))?;
-    let _ = w.vacuum();
+    save_and_vacuum(&w)?;
     let st4 = w.stats();
     if st4.active_snapshots != 0 {
         return Err(SoakError::Invariant(format!(
@@ -1834,10 +1846,10 @@ fn leg_b(config: &Config, rec: &mut Recorder, base_secs: f64) -> Result<LegBRepo
         let id = 1 + rng.below(target as u64) as i64;
         update_account_inproc(&mut w, &mut schema, &mut session, id, churn + i)?;
         if i % 128 == 0 {
-            let _ = w.vacuum(); // replenish the free list from freshly-retired pages
+            save_and_vacuum(&w)?; // replenish the free list from freshly-retired pages
         }
     }
-    let _ = w.vacuum();
+    save_and_vacuum(&w)?;
     let file_after_churn = file_len(&data_file);
     report.file_after_churn_bytes = file_after_churn;
     // Generous bound: bounded-working-set churn may need a little headroom, but must not
