@@ -384,11 +384,17 @@ fn find_workspace_root() -> Result<std::path::PathBuf, String> {
 /// npm run test:fixtures` builds and spawns the *accelerated* server, so the
 /// stripped profile's whole differential run is a silent no-op — a green bar against
 /// the wrong engine.
+///
+/// The build goes to the workspace's own `target/`, whatever `CARGO_TARGET_DIR` the
+/// caller's environment holds, because [`spawn_server`] runs the binary from there: a
+/// build that went elsewhere left it spawning a stale server, a green run against an
+/// engine the change never reached.
 pub async fn build_server() -> Result<std::path::PathBuf, String> {
     let workspace_root = find_workspace_root()?;
 
     let mut cmd = Command::new("cargo");
-    cmd.args(["build", "-p", "pglet_server"]);
+    cmd.args(["build", "-p", "pglet_server"])
+        .env("CARGO_TARGET_DIR", workspace_root.join("target"));
     if stripped_profile_requested() {
         cmd.arg("--no-default-features");
     }

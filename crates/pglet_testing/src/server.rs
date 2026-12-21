@@ -50,9 +50,18 @@ pub fn stripped_profile_requested() -> bool {
 /// differential run. Measured exceptions stand against that intent — `EDGES.md`'s
 /// header names them — and no fixture is known to reach one, which is why this run
 /// stays green over them.
+///
+/// The build goes to the current directory's `target/`, whatever `CARGO_TARGET_DIR` the
+/// caller's environment holds, because [`spawn_server`] runs `target/debug/pglet_server`
+/// from there: a build that went elsewhere left it spawning a stale server, a green run
+/// against an engine the change never reached.
 pub fn build_server() -> bool {
+    let target = std::env::current_dir()
+        .expect("read the current directory")
+        .join("target");
     let mut cmd = Command::new("cargo");
-    cmd.args(["build", "-p", "pglet_server"]);
+    cmd.args(["build", "-p", "pglet_server"])
+        .env("CARGO_TARGET_DIR", target);
     if stripped_profile_requested() {
         cmd.arg("--no-default-features");
     }
