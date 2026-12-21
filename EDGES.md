@@ -22769,9 +22769,11 @@ inside a table.
   `executor/query/correlated.rs`; `docs/scope.md` § An `EXISTS` stops at its first row where
   that is unobservable), but only where stopping cannot be seen, so every member below
   stands. Its filter stops at its first match only where it cannot fail and the target list
-  is inert (literals, columns, parameters); one that can fail still runs over every row,
-  since 18.7's choice there is a plan's (a correlated `EXISTS` over a few rows takes the
-  hashed alternative and raises a later row's error,
+  is inert (literals, columns, parameters), and its input (a scan or an equality probe) is
+  then read only to that match, so no row past it is read at all (a scan or probe with no
+  filter, to its first row); one that can fail still
+  runs over every row, since 18.7's choice there is a plan's (a correlated `EXISTS` over a
+  few rows takes the hashed alternative and raises a later row's error,
   `select/exists_first_row_filter_can_fail_raises.sql`). A target list that can fail is
   evaluated over every row too: 18.7's `simplify_EXISTS_query` drops it, but which row
   would be first is the plan's — over `r (x, v)` holding `(2, 0)`, `(1, 5)`,

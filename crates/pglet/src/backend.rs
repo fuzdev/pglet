@@ -442,6 +442,18 @@ impl Storage for StorageBackend {
         }
     }
 
+    fn scan_until(
+        &self,
+        table: &str,
+        visit: &mut dyn FnMut(RowId, Vec<Value>) -> bool,
+    ) -> Result<(), Error> {
+        match self {
+            #[cfg(feature = "memory_storage")]
+            Self::Memory(s) => s.scan_until(table, visit),
+            Self::Btree(s) => s.scan_until(table, visit),
+        }
+    }
+
     fn get(&self, table: &str, id: RowId) -> Result<Option<Vec<Value>>, Error> {
         match self {
             #[cfg(feature = "memory_storage")]
@@ -688,6 +700,20 @@ impl Storage for StorageAdapter<'_> {
                 btree.scan_in_tx(self.conn_id, table).map_err(Error::from)
             }
             _ => Storage::scan(&*self.storage, table),
+        }
+    }
+
+    fn scan_until(
+        &self,
+        table: &str,
+        visit: &mut dyn FnMut(RowId, Vec<Value>) -> bool,
+    ) -> Result<(), Error> {
+        // Routed as `scan` is: the transaction's merged view inside one, else committed.
+        match &*self.storage {
+            StorageBackend::Btree(btree) if btree.has_transaction(self.conn_id) => btree
+                .scan_until_in_tx(self.conn_id, table, visit)
+                .map_err(Error::from),
+            _ => Storage::scan_until(&*self.storage, table, visit),
         }
     }
 
@@ -943,6 +969,14 @@ impl Storage for SnapshotAdapter<'_> {
 
     fn scan(&self, table: &str) -> Result<Vec<(RowId, Vec<Value>)>, Error> {
         self.snapshot.scan(table).map_err(Error::from)
+    }
+
+    fn scan_until(
+        &self,
+        table: &str,
+        visit: &mut dyn FnMut(RowId, Vec<Value>) -> bool,
+    ) -> Result<(), Error> {
+        self.snapshot.scan_until(table, visit).map_err(Error::from)
     }
 
     fn get(&self, table: &str, id: RowId) -> Result<Option<Vec<Value>>, Error> {

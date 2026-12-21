@@ -3313,3 +3313,84 @@ fn a_refused_create_index_registers_nothing() {
     wrapper.insert("t", over_page()).unwrap();
     assert_eq!(wrapper.scan("t").unwrap().len(), 2);
 }
+
+/// Each row `scan_until` hands over until it is told to stop after `stop_after` rows
+/// (`None`: never told), collected.
+fn visited(
+    stop_after: Option<usize>,
+    scan_until: impl FnOnce(&mut dyn FnMut(RowId, Vec<Value>) -> bool),
+) -> Vec<(RowId, Vec<Value>)> {
+    let mut rows = Vec::new();
+    scan_until(&mut |id, row| {
+        rows.push((id, row));
+        stop_after.is_none_or(|n| rows.len() < n)
+    });
+    rows
+}
+
+#[test]
+fn scan_until_hands_over_scans_rows_in_its_order_and_stops_where_told() {
+    let mut wrapper = BtreeStorageWrapper::new();
+    wrapper.create_table("t").unwrap();
+    // Enough rows to span several leaves, so a stop leaves pages unread.
+    for i in 0..600 {
+        wrapper.insert("t", vec![Value::Int4(i)]).unwrap();
+    }
+    let committed = wrapper.scan("t").unwrap();
+    let snapshot = wrapper.read_snapshot();
+
+    // The committed root and a snapshot: the whole visit is the scan; a stop is a prefix.
+    for stop in [None, Some(1), Some(250)] {
+        let whole = visited(stop, |v| Storage::scan_until(&wrapper, "t", v).unwrap());
+        let pinned = visited(stop, |v| snapshot.scan_until("t", v).unwrap());
+        let want = &committed[..stop.unwrap_or(committed.len())];
+        assert_eq!(whole, want);
+        assert_eq!(pinned, want);
+    }
+
+    // A block that deletes, replaces and inserts: the merged visit is `scan_in_tx`'s,
+    // in its order, pending rows included where they fall.
+    wrapper.begin_transaction(1).unwrap();
+    let ids: Vec<RowId> = committed.iter().map(|(id, _)| *id).collect();
+    wrapper.delete_in_tx(1, "t", ids[0]).unwrap();
+    wrapper.delete_in_tx(1, "t", ids[300]).unwrap();
+    wrapper
+        .update_in_tx(1, "t", ids[1], vec![Value::Int4(-1)])
+        .unwrap();
+    wrapper
+        .update_in_tx(1, "t", ids[599], vec![Value::Int4(-2)])
+        .unwrap();
+    wrapper
+        .insert_in_tx(1, "t", vec![Value::Int4(1000)])
+        .unwrap();
+    wrapper
+        .insert_in_tx(1, "t", vec![Value::Int4(1001)])
+        .unwrap();
+    // The merged view, built as a map over the committed rows.
+    let mut model: std::collections::BTreeMap<RowId, Vec<Value>> =
+        committed.iter().cloned().collect();
+    model.remove(&ids[0]);
+    model.remove(&ids[300]);
+    model.insert(ids[1], vec![Value::Int4(-1)]);
+    model.insert(ids[599], vec![Value::Int4(-2)]);
+    let mut merged: Vec<(RowId, Vec<Value>)> = model.into_iter().collect();
+    let staged = wrapper.scan_in_tx(1, "t").unwrap();
+    // The two inserts, at the end in row-id order.
+    assert_eq!(staged.len(), merged.len() + 2);
+    merged.extend_from_slice(&staged[merged.len()..]);
+    assert_eq!(staged, merged);
+    assert_eq!(
+        merged[merged.len() - 2..]
+            .iter()
+            .map(|(_, row)| row.clone())
+            .collect::<Vec<_>>(),
+        [vec![Value::Int4(1000)], vec![Value::Int4(1001)]],
+    );
+    for stop in [None, Some(1), Some(299), Some(599), Some(600)] {
+        let lazy = visited(stop, |v| wrapper.scan_until_in_tx(1, "t", v).unwrap());
+        assert_eq!(lazy, &merged[..stop.unwrap_or(merged.len())]);
+    }
+    // The snapshot taken before the block still reads the committed rows.
+    let pinned = visited(None, |v| snapshot.scan_until("t", v).unwrap());
+    assert_eq!(pinned, committed);
+}

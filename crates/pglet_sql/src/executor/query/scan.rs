@@ -17,11 +17,10 @@ use crate::types::TypeOid;
 use crate::types::Value;
 
 use super::super::Storage;
-use super::super::expr::ColumnRef;
+use super::super::expr::{ColumnRef, EvalEnv};
 #[cfg(feature = "index_acceleration")]
 use super::super::expr::{
-    EvalEnv, eval_binary_op_ordered, eval_expr_env, predicate_holds, values_compare,
-    values_compare_ordered,
+    eval_binary_op_ordered, eval_expr_env, predicate_holds, values_compare, values_compare_ordered,
 };
 use super::super::helpers::{get_table_or_err, table_column_descs};
 use super::super::types::ColumnDesc;
@@ -624,6 +623,136 @@ pub(super) fn execute_index_scan<S: Storage>(
         )?,
     };
     Ok((rows, columns))
+}
+
+/// The rows of a node that reads one base relation ([`Plan::reads_one_relation`]: a
+/// full scan or an equality index probe), to be read one at a time by
+/// [`OneRelationRows::visit`] — the input an early-stopped `EXISTS` filter reads only to
+/// its first match (`correlated`'s `execute_exists_subquery`).
+///
+/// Everything [`execute_scan`] / [`execute_index_scan`] decide before their first row —
+/// the table's lookup, an equality probe's key evaluated and gated, the index asked for
+/// its row ids — is decided here, in their order; only the reading of rows is deferred.
+pub(super) enum OneRelationRows<'p> {
+    /// A full scan: [`Storage::scan_until`] over the table.
+    Scan(&'p str),
+    /// An equality probe's row ids, in the index's order: each row fetched as reached,
+    /// an id with no row skipped, as [`fetch_rows`] skips it.
+    #[cfg(feature = "index_acceleration")]
+    Probe(&'p str, Vec<RowId>),
+    /// Rows already read whole: an inexact probe's fallback scan.
+    #[cfg(feature = "index_acceleration")]
+    Read(Vec<Vec<Value>>),
+}
+
+impl OneRelationRows<'_> {
+    /// Hand each row to `visit` until it answers `Ok(false)` or fails; no row after that
+    /// one is read. A failure of `visit` is returned as is.
+    ///
+    /// # Errors
+    ///
+    /// A storage failure met before `visit` stopped, or `visit`'s own.
+    pub(super) fn visit<S: Storage>(
+        self,
+        storage: &S,
+        visit: &mut dyn FnMut(Vec<Value>) -> Result<bool>,
+    ) -> Result<()> {
+        match self {
+            Self::Scan(table) => {
+                let mut failed = None;
+                storage.scan_until(table, &mut |_, row| match visit(row) {
+                    Ok(more) => more,
+                    Err(e) => {
+                        failed = Some(e);
+                        false
+                    }
+                })?;
+                failed.map_or(Ok(()), Err)
+            }
+            #[cfg(feature = "index_acceleration")]
+            Self::Probe(table, ids) => {
+                for id in ids {
+                    if let Some(row) = storage.get(table, id)?
+                        && !visit(row)?
+                    {
+                        break;
+                    }
+                }
+                Ok(())
+            }
+            #[cfg(feature = "index_acceleration")]
+            Self::Read(rows) => {
+                for row in rows {
+                    if !visit(row)? {
+                        break;
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// [`OneRelationRows`] for `plan` with its columns, or `None` for a node that reads
+/// anything but one base relation.
+///
+/// # Errors
+///
+/// What [`execute_scan`] / [`execute_index_scan`] raise before their first row.
+#[cfg_attr(
+    not(feature = "index_acceleration"),
+    expect(
+        unused_variables,
+        reason = "`storage` and `env` are read only by the index probe's arm, which the stripped build compiles out"
+    )
+)]
+pub(super) fn one_relation_rows<'p, S: Storage>(
+    plan: &'p Plan,
+    schema: &Schema,
+    storage: &S,
+    env: EvalEnv<'_>,
+) -> Result<Option<(OneRelationRows<'p>, Vec<ColumnDesc>)>> {
+    match plan {
+        Plan::Scan { table, .. } => {
+            let table_def = get_table_or_err(schema, table)?;
+            Ok(Some((
+                OneRelationRows::Scan(table),
+                table_column_descs(table_def),
+            )))
+        }
+        #[cfg(feature = "index_acceleration")]
+        Plan::IndexScan {
+            table,
+            index_oid,
+            key_column,
+            key_value,
+            column_first,
+            ..
+        } => {
+            let table_def = get_table_or_err(schema, table)?;
+            let columns = table_column_descs(table_def);
+            let rows =
+                match equality_probe_keys(key_value, key_column, *column_first, table_def, env)? {
+                    ProbeKeys::Inexact(predicates) => OneRelationRows::Read(scan_filtered_by_key(
+                        table,
+                        key_column,
+                        table_def,
+                        &predicates,
+                        false,
+                        true,
+                        None,
+                        schema,
+                        storage,
+                    )?),
+                    keys => OneRelationRows::Probe(
+                        table,
+                        probe_row_ids(*index_oid, keys, true, None, storage)?,
+                    ),
+                };
+            Ok(Some((rows, columns)))
+        }
+        _ => Ok(None),
+    }
 }
 
 /// Execute a `Plan::IndexRangeScan` — an index-accelerated range read.
@@ -2067,5 +2196,180 @@ mod dml_probe_order_tests {
         )
         .expect("probe");
         assert_eq!(ids, Some(vec![2, 5, 9]));
+    }
+}
+
+/// How much of its input an `EXISTS` reads: a store whose whole-table `scan` refuses and
+/// whose row-at-a-time reads (`scan_until`, `get`) count what they hand over, so an
+/// `EXISTS` that kept its first match but read every row, or fell back to the eager read,
+/// fails here. The differential fixtures cannot see how many rows were read.
+#[expect(
+    clippy::panic,
+    reason = "a test helper's failure to plan or run its own SQL is the test's failure"
+)]
+#[cfg(all(test, feature = "index_acceleration"))]
+mod lazy_input_tests {
+    use crate::catalog::Schema;
+    use crate::executor::SequenceSession;
+    use crate::executor::expr::EvalEnv;
+    use crate::types::Value;
+    use pglet_core::{Error, IndexSpec, NoopStorage, RowId, Storage};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Rows `(k, v)` of `t`, read only a row at a time, each read counted.
+    struct Counted {
+        rows: Vec<Vec<Value>>,
+        read: AtomicUsize,
+    }
+
+    impl Storage for Counted {
+        fn scan(&self, _table: &str) -> Result<Vec<(RowId, Vec<Value>)>, Error> {
+            Err(Error::Internal("the whole table was read"))
+        }
+        fn scan_until(
+            &self,
+            _table: &str,
+            visit: &mut dyn FnMut(RowId, Vec<Value>) -> bool,
+        ) -> Result<(), Error> {
+            for (id, row) in self.rows.iter().enumerate() {
+                self.read.fetch_add(1, Ordering::Relaxed);
+                if !visit(id as RowId, row.clone()) {
+                    break;
+                }
+            }
+            Ok(())
+        }
+        fn get(&self, _table: &str, id: RowId) -> Result<Option<Vec<Value>>, Error> {
+            self.read.fetch_add(1, Ordering::Relaxed);
+            Ok(usize::try_from(id)
+                .ok()
+                .and_then(|i| self.rows.get(i))
+                .cloned())
+        }
+        fn index_lookup(&self, _index_id: u32, values: &[Value]) -> Result<Vec<RowId>, Error> {
+            Ok((0..self.rows.len())
+                .filter(|&i| self.rows[i].first() == values.first())
+                .map(|i| i as RowId)
+                .collect())
+        }
+        fn create_table(&mut self, name: &str) -> Result<(), Error> {
+            NoopStorage.create_table(name)
+        }
+        fn drop_table(&mut self, name: &str) -> Result<(), Error> {
+            NoopStorage.drop_table(name)
+        }
+        fn insert(&mut self, table: &str, row: Vec<Value>) -> Result<RowId, Error> {
+            NoopStorage.insert(table, row)
+        }
+        fn delete(&mut self, table: &str, id: RowId) -> Result<Option<Vec<Value>>, Error> {
+            NoopStorage.delete(table, id)
+        }
+        fn update(
+            &mut self,
+            table: &str,
+            id: RowId,
+            new_row: Vec<Value>,
+        ) -> Result<Option<Vec<Value>>, Error> {
+            NoopStorage.update(table, id, new_row)
+        }
+        fn add_column(&mut self, table: &str, default: Value) -> Result<(), Error> {
+            NoopStorage.add_column(table, default)
+        }
+        fn drop_column(&mut self, table: &str, column_index: usize) -> Result<(), Error> {
+            NoopStorage.drop_column(table, column_index)
+        }
+        fn create_index(&mut self, spec: IndexSpec) -> Result<(), Error> {
+            NoopStorage.create_index(spec)
+        }
+        fn reattach_index(&mut self, spec: IndexSpec) -> Result<(), Error> {
+            NoopStorage.reattach_index(spec)
+        }
+        fn rebuild_index(&mut self, spec: IndexSpec) -> Result<(), Error> {
+            NoopStorage.rebuild_index(spec)
+        }
+        fn drop_index(&mut self, index_id: u32) -> Result<(), Error> {
+            NoopStorage.drop_index(index_id)
+        }
+        fn index_range_lookup(
+            &self,
+            index_id: u32,
+            lower: Option<(Value, bool)>,
+            upper: Option<(Value, bool)>,
+            ascending: bool,
+            limit: Option<usize>,
+        ) -> Result<Vec<RowId>, Error> {
+            NoopStorage.index_range_lookup(index_id, lower, upper, ascending, limit)
+        }
+        fn gin_lookup(&self, index_id: u32, keys: &[Value]) -> Result<Vec<RowId>, Error> {
+            NoopStorage.gin_lookup(index_id, keys)
+        }
+        fn savepoint(&mut self) -> Result<(), Error> {
+            NoopStorage.savepoint()
+        }
+        fn rollback_to_savepoint(&mut self) -> Result<(), Error> {
+            NoopStorage.rollback_to_savepoint()
+        }
+        fn release_savepoint(&mut self) -> Result<(), Error> {
+            NoopStorage.release_savepoint()
+        }
+    }
+
+    /// `sql`'s one value over `t (k INT, v INT)`, indexed on `k`, holding `(1, 10)` through
+    /// `(1, 50)`, and how many rows the store handed over.
+    fn run(sql: &str) -> (Value, usize) {
+        let mut schema = Schema::new();
+        for ddl in ["CREATE TABLE t (k INT, v INT)", "CREATE INDEX t_k ON t (k)"] {
+            let plan = crate::parser::parse(ddl, &schema)
+                .unwrap_or_else(|e| panic!("{ddl}: {e}"))
+                .remove(0);
+            crate::executor::execute(&plan, &mut schema).unwrap_or_else(|e| panic!("{ddl}: {e}"));
+        }
+        let mut storage = Counted {
+            rows: (1..=5)
+                .map(|i| vec![Value::Int4(1), Value::Int4(i * 10)])
+                .collect(),
+            read: AtomicUsize::new(0),
+        };
+        let plan = crate::parser::parse(sql, &schema)
+            .unwrap_or_else(|e| panic!("{sql}: {e}"))
+            .remove(0);
+        let result = crate::executor::execute_with_storage(
+            &plan,
+            &mut schema,
+            &mut storage,
+            EvalEnv::EMPTY,
+            &mut SequenceSession::new(),
+        )
+        .unwrap_or_else(|e| panic!("{sql}: {e}"));
+        let [row] = result.rows.as_slice() else {
+            panic!("{sql}: expected one row");
+        };
+        (row[0].clone(), storage.read.load(Ordering::Relaxed))
+    }
+
+    #[test]
+    fn an_early_stopped_exists_reads_its_input_only_to_its_first_match() {
+        for (sql, want, read) in [
+            // A scan, its third row the first match.
+            ("SELECT EXISTS (SELECT 1 FROM t WHERE v = 30)", true, 3),
+            // An equality probe on `k` with a residual: the third fetched row matches.
+            (
+                "SELECT EXISTS (SELECT 1 FROM t WHERE k = 1 AND v = 30)",
+                true,
+                3,
+            ),
+            // No match: every row is read, the control that the count counts.
+            ("SELECT EXISTS (SELECT 1 FROM t WHERE v = 99)", false, 5),
+            (
+                "SELECT EXISTS (SELECT 1 FROM t WHERE k = 1 AND v = 99)",
+                false,
+                5,
+            ),
+            // A bare scan and a bare probe: the first row ends the read.
+            ("SELECT EXISTS (SELECT 1 FROM t)", true, 1),
+            ("SELECT NOT EXISTS (SELECT 1 FROM t WHERE k = 1)", false, 1),
+        ] {
+            assert_eq!(run(sql), (Value::Bool(want), read), "{sql}");
+        }
     }
 }

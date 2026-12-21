@@ -15,6 +15,11 @@ released version under a fresh `## Unreleased` declaring a patch.
   seen: a filter over one table that cannot fail (column comparisons, `IS [NOT] NULL`) under
   a target list of literals, columns or parameters, correlated or not; no answer changes,
   and a filter or target list that can fail still runs over every row
+- perf: such an `EXISTS` also reads its input only to that first match: the table scan or
+  equality index probe below the filter hands its rows over one at a time instead of reading
+  them all first, on the package's B+tree store, inside a transaction block too. An `EXISTS` over a bare table or equality probe, with no filter
+  (`EXISTS (SELECT 1 FROM t)`, `NOT EXISTS (SELECT 1 FROM g WHERE g.k = o.id)` over an index
+  on `g.k`), now reads only its first row the same way
 
 ## 0.4.0
 

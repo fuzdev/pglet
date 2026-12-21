@@ -561,6 +561,21 @@ impl Storage for BtreeStorageWrapper {
             .collect())
     }
 
+    fn scan_until(
+        &self,
+        table: &str,
+        visit: &mut dyn FnMut(RowId, Vec<Value>) -> bool,
+    ) -> pglet_core::Result<()> {
+        let table_id = self.get_table_id(table)?;
+        // The root `scan` reads, taken once, so the rows are the same rows.
+        let root = self.storage.current_root();
+        self.storage
+            .visit_table_at_root(root, table_id, &mut |key, values| {
+                visit(key.row_id(), values)
+            })
+            .map_err(|e| StorageError::from(e).into())
+    }
+
     fn get(&self, table: &str, id: RowId) -> pglet_core::Result<Option<Vec<Value>>> {
         let table_id = self.get_table_id(table)?;
         let key = BtreeKey::new(table_id, id);

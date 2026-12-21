@@ -243,10 +243,24 @@ divided by. So pglet stops early only where stopping cannot be seen
   `1e400`, which pglet's comparison does not (`EDGES.md` row 149's residual). Anything else runs over every
   row: a conjunct that can fail, an `OR`, a nested sub-plan, a join, a sort.
 
+- **Under that verdict the input is read lazily too** (`filter_first_match`,
+  `executor/query/mod.rs`): a scan hands its rows over one at a time
+  (`Storage::scan_until`) and an equality probe fetches its rows one at a time, so
+  nothing past the first match is read. Each backend reads the rows `scan` would, at the
+  same snapshot and in the same order: the B+tree walks its pages at the root a `scan`
+  takes (the current root, a read snapshot's pinned root, or a block's snapshot with its
+  staged rows merged in as the walk reaches them), and holds no lock while a row is
+  tested. Everything the eager read decides before its first row still comes first (the
+  table's lookup, the probe's key and its row ids, which are asked for whole). A store
+  fault in a row past the first match is not read, so not reported.
+
 The verdict is monotone as `Correlation` is, so a pass over an incomplete chain sets a
 sound one. The stripped build has no whitelist and proves none: its `EXISTS` filters read
-every row, with the same answers. Below the filter the input still runs whole (a scan
-reads every row, a probe fetches every matching one); `EDGES.md` row 320 holds what stays.
+every row, with the same answers. A sub-plan with no filter — its one relation, a scan or
+an equality probe, bare under an inert target list (`EXISTS (SELECT 1 FROM t)`, a
+correlated `NOT EXISTS (SELECT 1 FROM g WHERE g.k = o.id)` planned as a probe on `g.k`) —
+evaluates nothing over its rows, so the verdict proves it unobservable too and it is read
+to its first row. `EDGES.md` row 320 holds what stays.
 
 ## A grouping query's aggregates are values the scalar walk reads by node
 

@@ -65,6 +65,34 @@ pub trait Storage: Send + Sync {
     /// Returns error if table doesn't exist.
     fn scan(&self, table: &str) -> Result<Vec<(RowId, Vec<Value>)>>;
 
+    /// Hands `table`'s rows to `visit` one at a time until it answers `false`: the rows
+    /// [`Storage::scan`] returns, read at the same snapshot and in the same order, but read
+    /// only as far as `visit` asks. A caller that stops early never reads the rest, so a
+    /// fault in a row it never reached is not reported.
+    ///
+    /// A backend holds none of its locks while `visit` runs, so a stop releases nothing
+    /// and holds nothing open. The default reads the whole table first; the backends a
+    /// host serves from override it to read lazily.
+    ///
+    /// Object-safe: `scan_until` takes its visitor as `&mut dyn FnMut` so the trait stays
+    /// so; a generic method would end that.
+    ///
+    /// # Errors
+    ///
+    /// Returns error if table doesn't exist, or a read fails before `visit` stops it.
+    fn scan_until(
+        &self,
+        table: &str,
+        visit: &mut dyn FnMut(RowId, Vec<Value>) -> bool,
+    ) -> Result<()> {
+        for (id, row) in self.scan(table)? {
+            if !visit(id, row) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     /// Gets a single row by ID.
     ///
     /// # Errors

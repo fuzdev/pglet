@@ -72,6 +72,26 @@ impl BtreeSnapshot {
             .collect())
     }
 
+    /// Hand a table's rows to `visit` until it answers `false`: [`Self::scan`]'s rows, at
+    /// this snapshot's root, read only as far as `visit` asks
+    /// (`pglet_core::Storage::scan_until`).
+    pub fn scan_until(
+        &self,
+        table: &str,
+        visit: &mut dyn FnMut(RowId, Vec<Value>) -> bool,
+    ) -> Result<()> {
+        let table_id = self
+            .name_to_id
+            .get(table)
+            .copied()
+            .ok_or_else(|| StorageError::TableNotFound(table.to_string()))?;
+        self.btree
+            .visit_table_at_root(self.snapshot.root, table_id, &mut |key, values| {
+                visit(key.row_id(), values)
+            })
+            .map_err(StorageError::from)
+    }
+
     /// Get a specific row by ID.
     ///
     /// Returns the row from the snapshot - does not see concurrent modifications.

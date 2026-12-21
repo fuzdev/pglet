@@ -870,3 +870,24 @@ fn a_refused_create_index_registers_nothing() {
     storage.insert("t", over_page()).unwrap();
     assert_eq!(storage.scan("t").unwrap().len(), 2);
 }
+
+#[test]
+fn scan_until_hands_over_scans_rows_in_its_order_and_stops_where_told() {
+    let mut storage = MemoryStorage::new();
+    storage.create_table("t").unwrap();
+    for i in 0..50 {
+        storage.insert("t", vec![Value::Int4(i)]).unwrap();
+    }
+    storage.delete("t", 7).unwrap();
+    let scanned = storage.scan("t").unwrap();
+    for stop in [None, Some(1), Some(20)] {
+        let mut rows = Vec::new();
+        storage
+            .scan_until("t", &mut |id, row| {
+                rows.push((id, row));
+                stop.is_none_or(|n| rows.len() < n)
+            })
+            .unwrap();
+        assert_eq!(rows, &scanned[..stop.unwrap_or(scanned.len())]);
+    }
+}

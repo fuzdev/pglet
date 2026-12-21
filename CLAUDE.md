@@ -86,9 +86,12 @@ The engine-wide rules are worth having here. Each one is written out in full
   unobservable.** 18.7's hashed and semi-join plans read every inner row, so a filter that
   can fail runs whole; `EarlyStop::Unobservable` (set by the correlation re-walk over
   `dml_residual_is_certain`'s whitelist, under an inert target list) lets one that cannot
-  stop. Only an inert target list (literals, columns, parameters) is cut to the first row:
-  which row is first is the plan's, so a list that can fail runs over every row on both
-  builds. `docs/scope.md` § An `EXISTS` stops at its first row where that is unobservable.
+  stop, as it does a bare scan or equality probe with no filter, and the input is then
+  read lazily, through `Storage::scan_until` or row-by-row fetches at the eager read's
+  snapshot. Only an inert target list (literals, columns, parameters) is cut to the first
+  row: which row is first is the plan's, so a list that can fail runs over every row on
+  both builds. `docs/scope.md` § An `EXISTS` stops at its first row where that is
+  unobservable.
 - **In a grouping query, the scalar walk reads each aggregate's value by node, and an
   aggregate is only skipped when the branch it's in is decided by its shape alone.** A
   branch (and its aggregates) is dropped only under a literal `true` / `false` /

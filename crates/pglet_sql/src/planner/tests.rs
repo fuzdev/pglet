@@ -3340,9 +3340,9 @@ fn a_nested_level_probes_its_index_with_an_enclosing_column() {
 }
 
 // The verdict an `EXISTS` filter may stop at its first match on: proved only where the
-// filter over one relation cannot fail and calls nothing. No differential fixture can
-// see a wrong `Unobservable` on a filter that cannot fail, and the stripped build proves
-// none, so the verdict itself is asserted here.
+// filter over one relation cannot fail and calls nothing, or where the relation is bare.
+// No differential fixture can see a wrong `Unobservable` on a filter that cannot fail,
+// and the stripped build proves none, so the verdict itself is asserted here.
 #[cfg(feature = "index_acceleration")]
 #[test]
 fn an_exists_filter_stops_early_only_where_it_cannot_fail() {
@@ -3362,6 +3362,21 @@ fn an_exists_filter_stops_early_only_where_it_cannot_fail() {
         (
             "SELECT v FROM o WHERE EXISTS (SELECT 1 FROM g WHERE g.id = 1 LIMIT 1)",
             EarlyStop::Unobservable,
+        ),
+        // A bare relation, no filter: nothing is evaluated over its rows.
+        (
+            "SELECT v FROM o WHERE EXISTS (SELECT 1 FROM g)",
+            EarlyStop::Unobservable,
+        ),
+        // A bare correlated probe, the whole `WHERE` its key.
+        (
+            "SELECT v FROM o WHERE NOT EXISTS (SELECT 1 FROM g WHERE g.oid = o.id)",
+            EarlyStop::Unobservable,
+        ),
+        // A bare relation under a target list that can fail.
+        (
+            "SELECT v FROM o WHERE EXISTS (SELECT 10 / g.x FROM g)",
+            EarlyStop::Unproven,
         ),
         // A conjunct that can fail on a later row.
         (

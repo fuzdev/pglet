@@ -150,7 +150,7 @@ same store runs on both targets.
   references it; a delete or a replace **releases** it (`release_chain`) — a
   pre-batch link superseded, freed by the same GC rule that frees the leaf, so a
   snapshot that still reads the old leaf still reads its chain; a link this batch
-  created and dropped is never written. `get` and `collect_range` resolve a
+  created and dropped is never written. `get` and `visit_range_at_root` resolve a
   reference (`read_overflow`), so every caller above `CowBtree` reads `Vec<Value>`
   as before. A read and a release walk the chain the same way (`walk_chain`): the
   chain must be exactly `OverflowRef::page_count` links, full but the last, the last

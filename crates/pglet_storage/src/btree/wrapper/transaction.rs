@@ -1154,6 +1154,27 @@ impl BtreeStorageWrapper {
     /// Returns committed rows at the transaction's snapshot merged with
     /// uncommitted writes from the transaction's pending buffer.
     pub fn scan_in_tx(&self, conn_id: i32, table: &str) -> Result<Vec<(RowId, Vec<Value>)>> {
+        let mut rows = Vec::new();
+        self.scan_until_in_tx(conn_id, table, &mut |id, row| {
+            rows.push((id, row));
+            true
+        })?;
+        Ok(rows)
+    }
+
+    /// [`Self::scan_in_tx`]'s rows handed to `visit` one at a time until it answers
+    /// `false` (`pglet_core::Storage::scan_until`): the committed rows at the
+    /// transaction's snapshot, streamed in row-id order, merged with the pending buffer
+    /// (itself in row-id order) as they go — a pending row replaces or deletes the
+    /// committed row of its id, and one of an id with no committed row is an insert — so
+    /// nothing past the row `visit` stopped at is read. Counted as one whole-table read:
+    /// it may read the whole table.
+    pub fn scan_until_in_tx(
+        &self,
+        conn_id: i32,
+        table: &str,
+        visit: &mut dyn FnMut(RowId, Vec<Value>) -> bool,
+    ) -> Result<()> {
         let table_id = self.get_table_id(table)?;
         self.table_scans_in_tx.fetch_add(1, Ordering::Relaxed);
 
@@ -1161,41 +1182,48 @@ impl BtreeStorageWrapper {
             .transactions
             .get(&conn_id)
             .ok_or(StorageError::NoTransaction(conn_id))?;
-
-        // Check if table was dropped in this transaction
         if tx.pending.is_table_dropped(table_id) {
-            return Ok(Vec::new());
+            return Ok(());
         }
-
-        // Get committed rows from snapshot
-        let committed = self
-            .storage
-            .scan_table_at_root(tx.snapshot.root, table_id)
+        let mut pending = tx
+            .pending
+            .table_changes(table_id)
+            .into_iter()
+            .flatten()
+            .peekable();
+        // Whether `visit` asked for more; a pending row is handed over only while it has.
+        let mut more = true;
+        self.storage
+            .visit_table_at_root(tx.snapshot.root, table_id, &mut |key, values| {
+                let id = key.row_id();
+                // Pending rows before this committed one are the transaction's inserts.
+                while let Some((&pending_id, row)) = pending.next_if(|&(&p, _)| p < id) {
+                    if let PendingRow::Data(values) = row
+                        && !visit(pending_id, values.clone())
+                    {
+                        more = false;
+                        return false;
+                    }
+                }
+                // A pending change to this row replaces or deletes it.
+                more = match pending.next_if(|&(&p, _)| p == id) {
+                    Some((_, PendingRow::Data(values))) => visit(id, values.clone()),
+                    Some((_, PendingRow::Deleted)) => true,
+                    None => visit(id, values),
+                };
+                more
+            })
             .map_err(StorageError::from)?;
-
-        // Merge with pending changes
-        let mut result: BTreeMap<RowId, Vec<Value>> = BTreeMap::new();
-
-        // Add committed rows
-        for (key, values) in committed {
-            result.insert(key.row_id(), values);
-        }
-
-        // Apply pending changes
-        if let Some(changes) = tx.pending.table_changes(table_id) {
-            for (row_id, pending_row) in changes {
-                match pending_row {
-                    PendingRow::Data(values) => {
-                        result.insert(*row_id, values.clone());
-                    }
-                    PendingRow::Deleted => {
-                        result.remove(row_id);
-                    }
+        if more {
+            for (&pending_id, row) in pending {
+                if let PendingRow::Data(values) = row
+                    && !visit(pending_id, values.clone())
+                {
+                    break;
                 }
             }
         }
-
-        Ok(result.into_iter().collect())
+        Ok(())
     }
 
     /// Equality probe within a transaction — **read-your-own-writes correct**.

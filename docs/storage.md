@@ -1120,7 +1120,9 @@ that no write between durable slots lands on a page the durable slot reaches, an
 loses writes it acknowledged, and asserts every acked commit survives as a clean prefix.
 This is tested, not proven: each instrument checks the workloads it runs (`PLAN.md` § 3).
 (Data-page checksums are verified on read: `btree/double_meta.rs` checks each page's CRC
-before trusting its bytes.)
+before trusting its bytes. A read verifies only the pages it reaches — an index probe, an
+ascending `LIMIT` pushed into an index range scan and an early-stopped `EXISTS` leave the
+rest unread.)
 
 ## Known bottlenecks / scaling limits
 

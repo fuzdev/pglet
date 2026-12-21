@@ -2074,7 +2074,9 @@ fn resolve_subplan(
 }
 
 /// Whether an `EXISTS` sub-plan's filter may stop at its first match
-/// ([`EarlyStop`]): the filter over [`Plan::exists_source`] reads one relation
+/// ([`EarlyStop`]), or its bare relation at its first row: a [`Plan::exists_source`] that
+/// reads one relation itself ([`Plan::reads_one_relation`]) evaluates nothing per row, and
+/// otherwise the filter over [`Plan::exists_source`] reads one relation
 /// ([`Plan::reads_one_relation`]) and its predicate is one the residual whitelist
 /// admits (`super::index_selection`'s `dml_residual_is_certain`) — conjuncts that cannot
 /// fail once planning accepted the statement and call nothing, a comparison with an
@@ -2095,8 +2097,11 @@ fn early_stop_verdict(plan: &Plan, outer: &ColumnScope, schema: &Schema) -> Earl
     if !plan.exists_target_list_is_inert() {
         return EarlyStop::Unproven;
     }
-    let Plan::Filter { input, predicate } = plan.exists_source() else {
-        return EarlyStop::Unproven;
+    let (input, predicate) = match plan.exists_source() {
+        Plan::Filter { input, predicate } => (&**input, predicate),
+        // A bare relation evaluates nothing over its rows: its first row ends the read.
+        bare if bare.reads_one_relation().is_some() => return EarlyStop::Unobservable,
+        _ => return EarlyStop::Unproven,
     };
     let Some((table, alias)) = input.reads_one_relation() else {
         return EarlyStop::Unproven;

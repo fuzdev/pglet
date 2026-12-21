@@ -19,7 +19,7 @@ use super::super::expr::{
     ColumnResolver, EvalEnv, InSet, OuterFrame, ScopeIdentity, SimpleColumns, SubplanAnswer,
     SubplanMemo, SubqueryExec, eval_expr_full,
 };
-use super::{execute_plan_node, filter_materialized, project_materialized};
+use super::{execute_plan_node, filter_first_match, project_materialized};
 
 /// Evaluate an expression with full subquery support (scalar / IN / EXISTS).
 ///
@@ -259,9 +259,13 @@ fn execute_in_subquery<S: Storage>(
 ///   planner's proof that the rows after it can raise nothing and call nothing and that
 ///   the target list is inert. Without it the filter runs over every row of its input, as
 ///   before: 18.7's hashed alternative to a correlated `EXISTS` evaluates the filter over
-///   every row too.
+///   every row too. Its input — a scan or an equality probe, which is what
+///   [`Plan::reads_one_relation`] admits — is read lazily as well: the scan row by row
+///   (`Storage::scan_until`), the probe's rows fetched one at a time, so nothing past the
+///   first match is read. The probe's row ids are still asked for whole. Such a relation
+///   with no filter over it is proved the same way and read to its first row.
 ///
-/// Everything below the filter, and a sub-plan of any other shape, runs whole.
+/// A sub-plan of any other shape runs whole.
 pub fn execute_exists_subquery<S: Storage>(
     plan: &Plan,
     early_stop: EarlyStop,
@@ -273,14 +277,16 @@ pub fn execute_exists_subquery<S: Storage>(
     let env = env.with_schema(schema).with_toast_status(storage);
     let body = plan.exists_body();
     let source = plan.exists_source();
-    let (mut rows, columns) = match source {
-        Plan::Filter { input, predicate }
-            if early_stop == EarlyStop::Unobservable && input.reads_one_relation().is_some() =>
-        {
-            let child = execute_plan_node(input, schema, storage, env)?;
-            filter_materialized(child, input, predicate, schema, storage, env, true)?
+    let first_match = match source {
+        _ if early_stop != EarlyStop::Unobservable => None,
+        Plan::Filter { input, predicate } => {
+            filter_first_match(input, Some(predicate), schema, storage, env)?
         }
-        _ => execute_plan_node(source, schema, storage, env)?,
+        bare => filter_first_match(bare, None, schema, storage, env)?,
+    };
+    let (mut rows, columns) = match first_match {
+        Some(found) => found,
+        None => execute_plan_node(source, schema, storage, env)?,
     };
     if rows.is_empty() {
         return Ok(false);

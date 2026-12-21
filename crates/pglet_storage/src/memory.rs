@@ -360,6 +360,28 @@ impl Storage for MemoryStorage {
         Ok(rows)
     }
 
+    fn scan_until(
+        &self,
+        table: &str,
+        visit: &mut dyn FnMut(RowId, Vec<Value>) -> bool,
+    ) -> pglet_core::Result<()> {
+        let data = self
+            .tables
+            .get(table)
+            .ok_or_else(|| StorageError::TableNotFound(table.to_string()))?;
+        // `scan`'s order, with each row cloned only when it is reached.
+        let mut ids: Vec<RowId> = data.rows.keys().copied().collect();
+        ids.sort_unstable();
+        for id in ids {
+            if let Some(row) = data.rows.get(&id)
+                && !visit(id, row.clone())
+            {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     fn get(&self, table: &str, id: RowId) -> pglet_core::Result<Option<Vec<Value>>> {
         let data = self
             .tables

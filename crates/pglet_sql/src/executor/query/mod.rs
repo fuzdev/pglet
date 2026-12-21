@@ -345,7 +345,7 @@ pub fn execute_plan_node<S: Storage>(
     match plan {
         Plan::Filter { input, predicate } => {
             let child = execute_plan_node(input, schema, storage, env)?;
-            filter_materialized(child, input, predicate, schema, storage, env, false)
+            filter_materialized(child, input, predicate, schema, storage, env)
         }
         Plan::Project {
             input,
@@ -502,10 +502,7 @@ fn lateral_join_materialized<S: Storage>(
     )
 }
 
-/// A `Filter` over its input's rows, executed: each row the predicate holds for, or with
-/// `first_only` the first such row alone, the predicate evaluated over no row after it
-/// (an `EXISTS` whose planner proved that unobservable — `correlated`'s
-/// `execute_exists_subquery`).
+/// A `Filter` over its input's rows, executed: each row the predicate holds for.
 #[inline(never)]
 fn filter_materialized<S: Storage>(
     child: (Vec<Vec<Value>>, Vec<ColumnDesc>),
@@ -514,33 +511,115 @@ fn filter_materialized<S: Storage>(
     schema: &Schema,
     storage: &S,
     env: EvalEnv<'_>,
-    first_only: bool,
 ) -> Result<(Vec<Vec<Value>>, Vec<ColumnDesc>)> {
     let (rows, columns) = child;
+    let mut rows = rows.into_iter();
+    let mut filtered: Vec<Vec<Value>> = Vec::new();
+    filter_rows(
+        input,
+        predicate,
+        &columns,
+        schema,
+        storage,
+        env,
+        &mut |each| {
+            for row in rows.by_ref() {
+                if each(&row)? {
+                    filtered.push(row);
+                }
+            }
+            Ok(())
+        },
+    )?;
+    Ok((filtered, columns))
+}
+
+/// A `Filter` over a node that reads one base relation ([`Plan::reads_one_relation`]),
+/// executed to its first match: the input's rows read one at a time
+/// ([`scan::OneRelationRows`]) and none read, nor the predicate evaluated, after the
+/// first row the predicate holds for — with no predicate, the input's first row. That row
+/// alone, or none; `None` for an input of any other shape. For an `EXISTS` whose planner
+/// proved the rows after its first match unobservable — `correlated`'s
+/// `execute_exists_subquery`.
+///
+/// # Errors
+///
+/// The input's, or the predicate's over a row before the first match.
+#[inline(never)]
+fn filter_first_match<S: Storage>(
+    input: &Plan,
+    predicate: Option<&Expr>,
+    schema: &Schema,
+    storage: &S,
+    env: EvalEnv<'_>,
+) -> Result<Option<RowSet>> {
+    crate::depth::check_stack()?;
+    let Some((source, columns)) = scan::one_relation_rows(input, schema, storage, env)? else {
+        return Ok(None);
+    };
+    let mut first = Vec::new();
+    let Some(predicate) = predicate else {
+        source.visit(storage, &mut |row| {
+            first.push(row);
+            Ok(false)
+        })?;
+        return Ok(Some((first, columns)));
+    };
+    let mut source = Some(source);
+    filter_rows(
+        input,
+        predicate,
+        &columns,
+        schema,
+        storage,
+        env,
+        &mut |each| {
+            source.take().map_or(Ok(()), |source| {
+                source.visit(storage, &mut |row| {
+                    if each(&row)? {
+                        first.push(row);
+                        return Ok(false);
+                    }
+                    Ok(true)
+                })
+            })
+        },
+    )?;
+    Ok(Some((first, columns)))
+}
+
+/// A node's rows and their columns, as the materializing executor hands them on.
+type RowSet = (Vec<Vec<Value>>, Vec<ColumnDesc>);
+
+/// Whether a filter's predicate holds for a row ([`filter_rows`]).
+type RowTest<'t> = dyn FnMut(&[Value]) -> Result<bool> + 't;
+
+/// Set up `predicate`'s evaluation over rows of `input` (whose columns are `columns`) and
+/// hand `run` the per-row test: whether the predicate holds for a row.
+fn filter_rows<S: Storage>(
+    input: &Plan,
+    predicate: &Expr,
+    columns: &[ColumnDesc],
+    schema: &Schema,
+    storage: &S,
+    env: EvalEnv<'_>,
+    run: &mut dyn FnMut(&mut RowTest<'_>) -> Result<()>,
+) -> Result<()> {
     let col_names: Vec<&str> = columns.iter().map(|c| c.name.as_str()).collect();
     let col_types: Vec<TypeOid> = columns.iter().map(|c| c.type_oid).collect();
     // ...and their enum member orders, so `WHERE m > 'sad'` orders by member
     // position (see `ColumnResolver::column_enum_order`).
-    let col_enums = column_enum_orders(&columns, &schema.enums);
+    let col_enums = column_enum_orders(columns, &schema.enums);
     // The scope's relation identity: its single relation's effective name, else
     // the `(relation, column)` pairs of a join, else nothing (see `scope_refs`).
-    let (table, refs) = scan::scope_refs(input, &columns, schema);
+    let (table, refs) = scan::scope_refs(input, columns, schema);
     let identity = scope_identity(table.as_deref(), refs.as_deref());
-
-    let mut filtered: Vec<Vec<Value>> = Vec::new();
-    for row in rows {
+    run(&mut |row| {
         let result = eval_expr_subquery(
-            predicate, &col_names, &col_types, &col_enums, identity, &row, schema, storage, env,
+            predicate, &col_names, &col_types, &col_enums, identity, row, schema, storage, env,
         )?;
-        if predicate_holds(&result, BoolContext::Where)? {
-            filtered.push(row);
-            if first_only {
-                break;
-            }
-        }
-    }
-
-    Ok((filtered, columns))
+        predicate_holds(&result, BoolContext::Where)
+    })
 }
 
 /// How [`project_materialized`] answers one projected item over one row: handed the item

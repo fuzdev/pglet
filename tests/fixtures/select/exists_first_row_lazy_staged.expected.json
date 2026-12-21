@@ -1,0 +1,65 @@
+{
+  "rows": [
+    {
+      "absent": false,
+      "id": 0,
+      "late": true,
+      "scanned": true
+    },
+    {
+      "absent": false,
+      "id": 1,
+      "late": true,
+      "scanned": true
+    },
+    {
+      "absent": false,
+      "id": 2,
+      "late": true,
+      "scanned": false
+    },
+    {
+      "absent": true,
+      "id": 3,
+      "late": false,
+      "scanned": true
+    },
+    {
+      "absent": false,
+      "id": 4,
+      "late": true,
+      "scanned": true
+    },
+    {
+      "absent": false,
+      "id": 5,
+      "late": true,
+      "scanned": true
+    },
+    {
+      "absent": false,
+      "id": 6,
+      "late": true,
+      "scanned": true
+    },
+    {
+      "absent": true,
+      "id": 7,
+      "late": false,
+      "scanned": true
+    },
+    {
+      "absent": true,
+      "id": 8,
+      "late": false,
+      "scanned": true
+    },
+    {
+      "absent": true,
+      "id": 9,
+      "late": false,
+      "scanned": false
+    }
+  ],
+  "rowCount": 10
+}

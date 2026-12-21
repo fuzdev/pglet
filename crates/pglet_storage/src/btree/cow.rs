@@ -1079,6 +1079,24 @@ impl CowBtree {
         self.range_scan_at_root(root, &start, &end)
     }
 
+    /// Hand table `table_id`'s entries at `root` to `visit`, in row-id order, until it
+    /// answers `false` ([`visit_range_at_root`](Self::visit_range_at_root)): the entries
+    /// [`scan_table_at_root`](Self::scan_table_at_root) returns, read only as far as
+    /// `visit` asks.
+    pub fn visit_table_at_root(
+        &self,
+        root: PageId,
+        table_id: u32,
+        visit: &mut dyn FnMut(BtreeKey, Vec<Value>) -> bool,
+    ) -> Result<()> {
+        if root == NULL_PAGE_ID {
+            return Ok(());
+        }
+        let start = BtreeKey::table_start(table_id);
+        let end = BtreeKey::table_end(table_id);
+        self.visit_range_at_root(root, &start, &end, visit)
+    }
+
     /// Range scan using a specific root.
     ///
     /// NOTE: This traverses the tree structure rather than following leaf next
@@ -1291,15 +1309,34 @@ impl CowBtree {
         limit: Option<usize>,
         results: &mut Vec<(BtreeKey, Vec<Value>)>,
     ) -> Result<()> {
+        self.visit_range_at_root(root, start, end, |key, value| {
+            results.push((key, value));
+            limit.is_none_or(|n| results.len() < n)
+        })
+    }
+
+    /// Hand each entry in `[start, end)` at `root` to `visit`, in ascending key order,
+    /// until it answers `false` — the walk [`collect_range`](Self::collect_range) collects
+    /// with. An entry's value is read (an overflow chain followed) only when the walk
+    /// reaches it, and no page after the one `visit` stopped in is read. No lock is held
+    /// while `visit` runs: each page is the store's clone. A page the walk reaches twice
+    /// is refused ([`Visited`]).
+    ///
+    /// # Errors
+    ///
+    /// A page the store cannot read, or a damaged tree, met before `visit` stopped.
+    pub fn visit_range_at_root(
+        &self,
+        root: PageId,
+        start: &BtreeKey,
+        end: &BtreeKey,
+        mut visit: impl FnMut(BtreeKey, Vec<Value>) -> bool,
+    ) -> Result<()> {
         let mut visited = Visited::new();
         let mut stack = vec![root];
         while let Some(page_id) = stack.pop() {
             if page_id == NULL_PAGE_ID {
                 continue;
-            }
-            // Early-stop: the ascending walk has already collected enough.
-            if limit.is_some_and(|n| results.len() >= n) {
-                return Ok(());
             }
             visited.enter(page_id)?;
 
@@ -1311,11 +1348,11 @@ impl CowBtree {
             match page {
                 Page::Leaf { entries, .. } => {
                     for entry in entries.iter() {
-                        if &entry.key >= start && &entry.key < end {
-                            results.push((entry.key.clone(), self.read_value(&entry.value)?));
-                            if limit.is_some_and(|n| results.len() >= n) {
-                                return Ok(());
-                            }
+                        if &entry.key >= start
+                            && &entry.key < end
+                            && !visit(entry.key.clone(), self.read_value(&entry.value)?)
+                        {
+                            return Ok(());
                         }
                     }
                 }

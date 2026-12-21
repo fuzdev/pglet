@@ -70,8 +70,10 @@ impl PartialEq for CorrelationFact {
 /// first row, while its hashed alternative and a hash semi-join evaluate the filter over
 /// every row (measured: a correlated `EXISTS` over a few rows raises a later row's
 /// `10 / v` there). So a filter that can fail is [`Self::Unproven`] and evaluated whole,
-/// as before. The proof is `planner::correlation`'s, over the accelerated build's
-/// residual whitelist; the stripped build proves nothing and reads every row.
+/// as before. A sub-plan with no filter, its one relation bare under an inert target list ([`super::Plan::exists_target_list_is_inert`]), is
+/// [`Self::Unobservable`] too: nothing is evaluated over its rows. The proof is
+/// `planner::correlation`'s, over the accelerated build's residual whitelist; the
+/// stripped build proves nothing and reads every row.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum EarlyStop {
     /// The filter runs over every row.
