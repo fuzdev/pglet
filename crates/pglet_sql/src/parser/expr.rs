@@ -15,7 +15,7 @@ use crate::catalog::Collation;
 use crate::lexer::{Keyword, PgClass, Token, TokenKind};
 use crate::planner::{
     BinaryOp, BoolTest, CorrelationFact, EarlyStopFact, Expr, Literal, SetQuantifier,
-    SqlValueFunction, StringFunc, WindowFunc,
+    SqlValueFunction, StringFunc, TargetListFact, WindowFunc,
 };
 use crate::types::{PgInterval, TypeOid, Value};
 use crate::{Error, Result};
@@ -650,13 +650,16 @@ impl Parser<'_> {
     fn parse_exists(&mut self, negated: bool) -> Result<Expr> {
         self.ts.expect_kw(Keyword::Exists)?;
         self.ts.expect(&TokenKind::LParen)?;
-        let plan = self.in_expr_subquery(Self::parse_select)?;
+        let (plan, locking) =
+            self.in_expr_subquery(|p| Ok((p.parse_select()?, p.level_locking)))?;
         self.ts.expect(&TokenKind::RParen)?;
         Ok(Expr::Exists {
             plan: Box::new(plan),
             negated,
             correlation: CorrelationFact::UNPROVEN,
             early_stop: EarlyStopFact::UNPROVEN,
+            target_list: TargetListFact::EVALUATED,
+            locking,
         })
     }
 

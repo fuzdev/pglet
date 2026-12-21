@@ -2,7 +2,7 @@
 
 use super::columns::{ColumnRef, ScopeIdentity};
 use crate::catalog::Schema;
-use crate::planner::{Correlation, EarlyStop, Expr, Plan, UsingMatch};
+use crate::planner::{Correlation, EarlyStop, Expr, Plan, TargetList, UsingMatch};
 use crate::types::{ColumnDesc, TypeOid, Value};
 use crate::{Error, Result};
 use pglet_core::ToastStatus;
@@ -261,12 +261,13 @@ impl InSet {
 
 /// Callback type for executing `EXISTS(SELECT ...)` subqueries.
 ///
-/// The callback receives a Plan and its correlation, as [`SubqueryFn`]'s does, and what
-/// the planner proved of its rows after the first match ([`EarlyStop`]), and should
-/// execute it, returning `true` iff the
+/// The callback receives a Plan and its correlation, as [`SubqueryFn`]'s does, what
+/// the planner proved of its rows after the first match ([`EarlyStop`]) and of its
+/// target list ([`TargetList`]), and should execute it, returning `true` iff the
 /// sub-plan produced at least one row (the `NOT EXISTS` negation is applied by
 /// the caller, not the callback). Used for `[NOT] EXISTS(SELECT ...)` evaluation.
-pub type ExistsFn<'a> = Option<&'a dyn Fn(&Plan, Correlation, EarlyStop) -> Result<bool>>;
+pub type ExistsFn<'a> =
+    Option<&'a dyn Fn(&Plan, Correlation, EarlyStop, TargetList) -> Result<bool>>;
 
 /// The refusal of an aggregate the walk reaches with no value lent for it.
 pub(super) const AGGREGATE_NOT_COMPUTED: &str =

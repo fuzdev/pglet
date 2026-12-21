@@ -788,6 +788,8 @@ fn eval_expr_rest<R: ColumnResolver + ?Sized>(
             negated,
             correlation,
             early_stop,
+            target_list,
+            ..
         } => sub.exists.map_or_else(
             || {
                 Err(Error::NotImplemented(
@@ -796,7 +798,8 @@ fn eval_expr_rest<R: ColumnResolver + ?Sized>(
             },
             |exec_fn| {
                 Ok(Value::Bool(
-                    exec_fn(plan, correlation.get(), early_stop.get())? ^ negated,
+                    exec_fn(plan, correlation.get(), early_stop.get(), target_list.get())?
+                        ^ negated,
                 ))
             },
         ),

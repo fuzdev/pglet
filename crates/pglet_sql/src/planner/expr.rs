@@ -63,17 +63,17 @@ impl PartialEq for CorrelationFact {
 /// fact that lets the executor stop its `WHERE` there.
 ///
 /// [`Self::Unobservable`] is a proof that the sub-plan's `WHERE` — the filter directly
-/// over its one relation, under the target list and a `LIMIT` that cannot empty it
-/// ([`super::Plan::exists_source`]) — cannot fail and calls nothing, so whether the
-/// rows after the first match are read changes no answer, raises nothing and runs no
-/// side effect. 18.7 may read them or not, by its plan: a per-row `SubPlan` stops at the
-/// first row, while its hashed alternative and a hash semi-join evaluate the filter over
-/// every row (measured: a correlated `EXISTS` over a few rows raises a later row's
-/// `10 / v` there). So a filter that can fail is [`Self::Unproven`] and evaluated whole,
-/// as before. A sub-plan with no filter, its one relation bare under an inert target list ([`super::Plan::exists_target_list_is_inert`]), is
-/// [`Self::Unobservable`] too: nothing is evaluated over its rows. The proof is
-/// `planner::correlation`'s, over the accelerated build's residual whitelist; the
-/// stripped build proves nothing and reads every row.
+/// over its one relation, under the target list and the clauses 18.7 drops
+/// ([`super::Plan::exists_source`]), none of which is evaluated — cannot fail and calls
+/// nothing, so whether the rows after the first match are read changes no answer,
+/// raises nothing and runs no side effect. 18.7 may read them or not, by its plan: a
+/// per-row `SubPlan` stops at the first row, while its hashed alternative and a hash
+/// semi-join evaluate the filter over every row (measured: a correlated `EXISTS` over a
+/// few rows raises a later row's `10 / v` there). So a filter that can fail is
+/// [`Self::Unproven`] and evaluated whole, as before. A sub-plan with no filter, its one
+/// relation bare, is [`Self::Unobservable`] too: nothing is evaluated over its rows. The
+/// proof is `planner::correlation`'s, over the accelerated build's residual whitelist;
+/// the stripped build proves nothing and reads every row.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum EarlyStop {
     /// The filter runs over every row.
@@ -108,6 +108,71 @@ impl PartialEq for EarlyStopFact {
     fn eq(&self, _other: &Self) -> bool {
         true
     }
+}
+
+/// What the planner proved about an `EXISTS` sub-plan's target list: whether the
+/// executor may leave it, and the clauses 18.7's `simplify_EXISTS_query` drops with it,
+/// unevaluated ([`super::Plan::exists_source`]).
+///
+/// [`Self::Dropped`] is that verdict: 18.7 drops the list, and plan time decided every
+/// type question the dropped part holds (`planner::coercion`'s `exists_list_is_decided`),
+/// so nothing left unevaluated could have raised anything but a data error 18.7 skips
+/// too. [`Self::Evaluated`] is every other sub-plan, evaluated whole as before — an
+/// aggregate, an `OFFSET`, a list holding a function call or a cast of a column, an
+/// `EXISTS` no planner pass reached.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TargetList {
+    /// The sub-plan is evaluated whole.
+    #[default]
+    Evaluated,
+    /// The target list and the clauses dropped with it are not evaluated.
+    Dropped,
+}
+
+/// An `EXISTS` expression's [`TargetList`], as a field of the expression: not part of its
+/// identity, for [`CorrelationFact`]'s reasons.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TargetListFact(TargetList);
+
+impl TargetListFact {
+    /// The fact before the planner proves anything: evaluated whole.
+    pub const EVALUATED: Self = Self(TargetList::Evaluated);
+
+    /// The verdict.
+    #[must_use]
+    pub const fn get(self) -> TargetList {
+        self.0
+    }
+
+    /// Record `verdict`.
+    pub const fn set(&mut self, verdict: TargetList) {
+        self.0 = verdict;
+    }
+}
+
+impl PartialEq for TargetListFact {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+/// The row-locking clause an `EXISTS` sub-select's own level carries.
+///
+/// As 18.7's `simplify_EXISTS_query` reads it: a level whose clause marks a relation
+/// (`rowMarks`) is not simplified ([`super::Plan::exists_source`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RowLocking {
+    /// No locking clause.
+    #[default]
+    None,
+    /// `FOR UPDATE`, `FOR SHARE`, … with no `OF` list: `transformLockingClause` marks
+    /// every table and derived table of the level's `FROM`, and skips a function, a `WITH`
+    /// query and a level with no `FROM`.
+    Unnamed,
+    /// An `OF` list: a name it marks keeps the level whole, and any other it refuses (a
+    /// function or `WITH` query `0A000`, a name the `FROM` lacks `42P01`), so 18.7 never
+    /// answers such a level simplified.
+    Named,
 }
 
 /// Expression in a query plan.
@@ -203,6 +268,13 @@ pub enum Expr {
         /// What the planner proved of the sub-plan's rows after its first match.
         #[serde(skip)]
         early_stop: EarlyStopFact,
+        /// What the planner proved of the sub-plan's target list.
+        #[serde(skip)]
+        target_list: TargetListFact,
+        /// The row-locking clause the sub-select's own level carries (`FOR UPDATE`,
+        /// `FOR SHARE`, …), which can keep 18.7 from simplifying it
+        /// ([`super::Plan::exists_source`]). Nothing else in the plan records one.
+        locking: RowLocking,
     },
     /// IN list - `expr [NOT] IN (val1, val2, ...)`.
     InList {
@@ -5402,6 +5474,8 @@ mod child_visitor_tests {
                 negated: false,
                 correlation: crate::planner::CorrelationFact::UNPROVEN,
                 early_stop: crate::planner::EarlyStopFact::UNPROVEN,
+                target_list: crate::planner::TargetListFact::EVALUATED,
+                locking: crate::planner::RowLocking::None,
             },
         ] {
             assert_eq!(children(&leaf), "", "{leaf:?} should be a leaf");
@@ -5714,6 +5788,8 @@ mod plan_is_not_persistable {
                     negated: true,
                     correlation: crate::planner::CorrelationFact::UNPROVEN,
                     early_stop: crate::planner::EarlyStopFact::UNPROVEN,
+                    target_list: crate::planner::TargetListFact::EVALUATED,
+                    locking: crate::planner::RowLocking::None,
                 },
             ),
             (
@@ -5723,6 +5799,8 @@ mod plan_is_not_persistable {
                     negated: false,
                     correlation: crate::planner::CorrelationFact::UNPROVEN,
                     early_stop: crate::planner::EarlyStopFact::UNPROVEN,
+                    target_list: crate::planner::TargetListFact::EVALUATED,
+                    locking: crate::planner::RowLocking::None,
                 })),
             ),
         ]
@@ -6667,6 +6745,8 @@ mod serialize_expr_determinism {
                 negated: true,
                 correlation: crate::planner::CorrelationFact::UNPROVEN,
                 early_stop: crate::planner::EarlyStopFact::UNPROVEN,
+                target_list: crate::planner::TargetListFact::EVALUATED,
+                locking: crate::planner::RowLocking::None,
             },
             Expr::InSubquery {
                 expr: Box::new(Expr::Bound(Value::Numeric(

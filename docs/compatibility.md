@@ -85,7 +85,7 @@ seem to disagree, the record wins.
 | [`timestamptz` text wire output](#timestamptz-text-wire-output) | ✅ | Rendered with the `+00` offset, so a text-protocol driver reads the right instant. |
 | [`ErrorResponse` structured fields](#errorresponse-structured-fields) | ⚠️ | SQLSTATE, message, detail, hint, position and the table / column / constraint fields where PostgreSQL sends them; a field pglet can't fill truthfully is omitted, and some are not sent yet. |
 | [`jsonb_build_object`, `to_jsonb`, `IS [NOT] DISTINCT FROM`](#jsonb_build_object-to_jsonb-is-not-distinct-from) | ⚠️ | `jsonb_build_object`, `to_jsonb` over a value or a select list's whole-row reference (`to_jsonb(t)`, and `t::text` its text output), and the null-safe `IS [NOT] DISTINCT FROM`. A `float4` value is widened and a `char(n)` unpadded (`EDGES.md` row 306); a whole-row reference elsewhere is `42703` (row 334). |
-| [Scalar `EXISTS` / `NOT EXISTS`](#scalar-exists--not-exists) | ⚠️ | Plain and correlated `EXISTS` / `NOT EXISTS`; a filter that cannot fail stops at its first match, but a filter or target list that can fail runs to the end, so an error in a row past the first match, or in the target list on any row, fails the query where PostgreSQL succeeds (`EDGES.md` row 320). |
+| [Scalar `EXISTS` / `NOT EXISTS`](#scalar-exists--not-exists) | ⚠️ | Plain and correlated `EXISTS` / `NOT EXISTS`; the target list is not evaluated where PostgreSQL drops it and pglet types it before running, and a filter that cannot fail stops at its first match, but a filter that can fail, or a target list PostgreSQL keeps (an aggregate, an `OFFSET`) or pglet types only by evaluating (a function call), runs to the end, so an error in a row past the first fails the query where PostgreSQL succeeds (`EDGES.md` row 320). |
 | [`INSERT … SELECT` + `unnest($N)` in a SELECT projection](#insert--select--unnestn-in-a-select-projection) | ⚠️ | `INSERT … SELECT`, and `unnest($1)` in a `SELECT` with no `FROM`; `unnest(…)` in the select list of a query with a `FROM` is `0A000`. |
 | [`generate_series` in `FROM`](#generate_series-in-from) | ⚠️ | The `integer` and `bigint` series over constant and parameter arguments, up to 1 000 000 rows (`54000` past it); the `numeric` and timestamp series, an argument naming a column (the lateral form, written `LATERAL` or not) or holding a subquery, and the select-list form are refused (`EDGES.md` row 321). |
 | [pg_catalog introspection (drizzle-kit push etc.)](#pg_catalog-introspection-drizzle-kit-push-etc) | ⚠️ | The catalogs and functions ORM introspection reads (`pg_class`, `pg_attribute`, `pg_type`, `pg_constraint`, `pg_index`, `pg_enum`, `pg_tables`, `pg_indexes`, …), several with a subset of their columns; `::regclass` and `to_regclass` answer a name typed `text`. |
@@ -227,7 +227,8 @@ The **parenthesized** spellings come from this clause's own grammar, not the fol
 unsigned `LIMIT (1)` against one row there, and likewise the quoted `LIMIT '1'` /
 `OFFSET '0'` (`42601` here, read as the count there). That's because the clause takes a
 bare number, `$N`, `ALL` or `NULL`, and no expression at all. Every one of those errors
-loudly here, so none gives a wrong result.
+loudly here, so none gives a wrong result. The one spelling it takes that 18.7 refuses is
+`OFFSET ALL` (`42601` there), read here as no offset (`EDGES.md` row 349).
 
 Because it's read in the **parser**, this clause is also checked before every plan-time
 check. You can see that wherever both are wrong at once: `… UNION … ORDER BY bogus+1
@@ -3293,11 +3294,24 @@ aggregate's argument (`EDGES.md` row 334).
 Non-correlated (`query_has_fact`, including a no-FROM projection) and **correlated**: the
 orphan-fact `NOT EXISTS` and the cell-authz `EXISTS (… g.cell_id = c.id)` both run end to
 end (outer-scope names resolve at eval time via `EvalEnv`, with alias-aware scoping). The
-filter over one relation that cannot fail (column comparisons, `IS [NOT] NULL`) under a
-target list of literals, columns or parameters stops at its first match (`docs/scope.md`
-§ An `EXISTS` stops at its first row where that is unobservable). A filter or target list
-that can fail runs to the end, so an error in a later row, or in the target list on any row, is raised where 18.7's plan may
-return a result (`EDGES.md` row 320).
+target list is not evaluated where 18.7's `simplify_EXISTS_query` drops it (with `ORDER
+BY`, `DISTINCT`, a `GROUP BY` with no aggregate and a `LIMIT` that cannot empty the
+sub-select), and there a filter over one relation that cannot fail (column comparisons,
+`IS [NOT] NULL`) stops at its first match (`docs/scope.md` § An `EXISTS` stops at its first
+row where that is unobservable). A filter that can fail, or a sub-select 18.7 keeps whole
+(an aggregate, `HAVING`, an `OFFSET`, `LIMIT 0`, a row-locking clause over a table), runs to
+the end, so an error in a later row is raised where 18.7's plan may return a result
+(`EDGES.md` row 320). The list is dropped only where pglet decided every type question in
+it while planning — literals, table and derived-table columns of a certain type (not, for
+example, a catalog view's, a `FROM` `unnest`'s, a `JOIN … USING` merged one, or a `LATERAL`
+derived table's that reads an enclosing row), casts of a string
+literal, comparisons, pattern matches and `IN` lists over typed operands, `+ - * /` over
+numbers and `%` over integers and `numeric` — so no refusal pglet raises is skipped: a
+list holding a function call, a cast of a column, a scalar subquery or a client's `$N`
+parameter is evaluated whole, as before, and `EXISTS
+(SELECT lower(v) FROM t)` over an `int` `v` is `42883` on both, while `EXISTS (SELECT 10 / v,
+random() FROM t)` over a row with `v = 0` is `22012` here and `t` there. An `OF` list in a
+row-locking clause keeps the sub-select whole as well.
 
 ### `INSERT … SELECT` + `unnest($N)` in a SELECT projection
 

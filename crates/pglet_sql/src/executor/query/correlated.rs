@@ -10,7 +10,7 @@
 
 use crate::Result;
 use crate::catalog::Schema;
-use crate::planner::{Correlation, EarlyStop, Expr, Plan};
+use crate::planner::{Correlation, EarlyStop, Expr, Plan, RowLocking, TargetList};
 use crate::types::{TypeOid, Value};
 use std::rc::Rc;
 
@@ -19,7 +19,7 @@ use super::super::expr::{
     ColumnResolver, EvalEnv, InSet, OuterFrame, ScopeIdentity, SimpleColumns, SubplanAnswer,
     SubplanMemo, SubqueryExec, eval_expr_full,
 };
-use super::{execute_plan_node, filter_first_match, project_materialized};
+use super::{execute_plan_node, filter_first_match};
 
 /// Evaluate an expression with full subquery support (scalar / IN / EXISTS).
 ///
@@ -146,11 +146,12 @@ pub fn eval_expr_subquery_with<S: Storage, R: ColumnResolver + ?Sized>(
             execute_in_subquery(plan, schema, storage, env)
         })
     };
-    let exists_fn = |plan: &Plan, correlation: Correlation, early_stop: EarlyStop| {
-        run_sub_plan(plan, correlation, memo, child, |env| {
-            execute_exists_subquery(plan, early_stop, schema, storage, env)
-        })
-    };
+    let exists_fn =
+        |plan: &Plan, correlation: Correlation, early_stop: EarlyStop, target_list: TargetList| {
+            run_sub_plan(plan, correlation, memo, child, |env| {
+                execute_exists_subquery(plan, early_stop, target_list, schema, storage, env)
+            })
+        };
     eval_expr_full(
         expr,
         resolver,
@@ -245,38 +246,54 @@ fn execute_in_subquery<S: Storage>(
 /// by the caller. The inner query may project any number of columns — only row presence
 /// matters (so `SELECT 1`, `SELECT *`, and multi-column inner queries all work).
 ///
-/// It reads less of the sub-plan only where that cannot be seen, in three steps:
+/// It runs what 18.7's `simplify_EXISTS_query` keeps, in two steps:
 ///
-/// - **A `LIMIT` that cannot empty it is not run** ([`Plan::exists_body`]): 18.7's
-///   `simplify_EXISTS_query` drops it.
-/// - **An inert target list is evaluated over the first row only**
-///   ([`Plan::exists_target_list_is_inert`]: literals, columns, parameters). Which row is
-///   first is the plan's — a range probe reads in key order, the stripped build's scan in
-///   `RowId` order — so a list that can fail (`10 / v`) is evaluated over every row, as
-///   before, on both builds; 18.7's `simplify_EXISTS_query` drops it, so an error
-///   there in any row, the first included, is a loud over-refusal here (`EDGES.md` row 320).
+/// - **Where the planner proved the list [`TargetList::Dropped`], it and the clauses
+///   18.7 drops with it are not run** ([`Plan::exists_source`]): the target list, `ORDER
+///   BY`, `DISTINCT [ON]`, a `GROUP BY` with no aggregate and a `LIMIT` that cannot empty
+///   it. `SELECT 10 / v FROM t` is true where `t` has a row, whatever `v` holds. A `LIMIT
+///   $N` is dropped where its bound value is NULL or positive, as 18.7's custom plan
+///   folds it. Everywhere else — where 18.7 keeps the whole query (an `OFFSET`, an
+///   aggregate, a row-locking clause over a relation, …), and where the list holds an
+///   expression whose type plan time leaves to evaluation (`lower(v)`, `v::jsonb`) —
+///   the whole sub-plan runs, as before.
 /// - **The filter stops at its first match only where [`EarlyStop::Unobservable`]**, the
-///   planner's proof that the rows after it can raise nothing and call nothing and that
-///   the target list is inert. Without it the filter runs over every row of its input, as
-///   before: 18.7's hashed alternative to a correlated `EXISTS` evaluates the filter over
-///   every row too. Its input — a scan or an equality probe, which is what
-///   [`Plan::reads_one_relation`] admits — is read lazily as well: the scan row by row
-///   (`Storage::scan_until`), the probe's rows fetched one at a time, so nothing past the
-///   first match is read. The probe's row ids are still asked for whole. Such a relation
-///   with no filter over it is proved the same way and read to its first row.
-///
-/// A sub-plan of any other shape runs whole.
+///   planner's proof that the rows after it can raise nothing and call nothing. Without
+///   it the filter runs over every row of its input, as before: 18.7's hashed
+///   alternative to a correlated `EXISTS` evaluates the filter over every row too. Its
+///   input — a scan or an equality probe, which is what [`Plan::reads_one_relation`]
+///   admits — is read lazily as well: the scan row by row (`Storage::scan_until`), the
+///   probe's rows fetched one at a time, so nothing past the first match is read. The
+///   probe's row ids are still asked for whole. Such a relation with no filter over it
+///   is proved the same way and read to its first row.
 pub fn execute_exists_subquery<S: Storage>(
     plan: &Plan,
     early_stop: EarlyStop,
+    target_list: TargetList,
     schema: &Schema,
     storage: &S,
     env: EvalEnv<'_>,
 ) -> Result<bool> {
     crate::depth::check_stack()?;
     let env = env.with_schema(schema).with_toast_status(storage);
-    let body = plan.exists_body();
-    let source = plan.exists_source();
+    // The planner judged the locking clause and the list; reading the dropped part back
+    // needs neither judged again.
+    let source = (target_list == TargetList::Dropped)
+        .then(|| plan.exists_source(RowLocking::None, &|_| true))
+        .flatten()
+        .and_then(|(source, limit)| {
+            // A `LIMIT $N` bound to zero, or one that fails to bind, is not dropped: the
+            // whole sub-plan runs and raises or answers as it did.
+            limit
+                .is_none_or(|n| matches!(env.limit_param(n), Ok(None | Some(1..))))
+                .then_some(source)
+        });
+    let source = match source {
+        // A no-`FROM` select's one row is its target list, never evaluated.
+        Some(Plan::Values { rows, .. }) => return Ok(!rows.is_empty()),
+        Some(source) => source,
+        None => return Ok(!execute_plan_node(plan, schema, storage, env)?.0.is_empty()),
+    };
     let first_match = match source {
         _ if early_stop != EarlyStop::Unobservable => None,
         Plan::Filter { input, predicate } => {
@@ -284,29 +301,9 @@ pub fn execute_exists_subquery<S: Storage>(
         }
         bare => filter_first_match(bare, None, schema, storage, env)?,
     };
-    let (mut rows, columns) = match first_match {
+    let (rows, _columns) = match first_match {
         Some(found) => found,
         None => execute_plan_node(source, schema, storage, env)?,
     };
-    if rows.is_empty() {
-        return Ok(false);
-    }
-    if let Plan::Project {
-        exprs, enclosing, ..
-    } = body
-    {
-        if plan.exists_target_list_is_inert() {
-            rows.truncate(1);
-        }
-        project_materialized(
-            (rows, columns),
-            source,
-            (exprs, enclosing),
-            schema,
-            storage,
-            env,
-            &mut |expr, eval| eval(expr),
-        )?;
-    }
-    Ok(true)
+    Ok(!rows.is_empty())
 }

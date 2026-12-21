@@ -82,15 +82,18 @@ The engine-wide rules are worth having here. Each one is written out in full
   `SubplanMemo` one `execute_with_storage` call owns, and the first run goes under a
   sealed frame chain, so reading an enclosing row is `XX000`, never a value.
   `docs/scope.md` § An uncorrelated sub-plan runs once per statement.
-- **An `EXISTS` filter stops at its first match only where the planner proved the rest
-  unobservable.** 18.7's hashed and semi-join plans read every inner row, so a filter that
-  can fail runs whole; `EarlyStop::Unobservable` (set by the correlation re-walk over
-  `dml_residual_is_certain`'s whitelist, under an inert target list) lets one that cannot
-  stop, as it does a bare scan or equality probe with no filter, and the input is then
-  read lazily, through `Storage::scan_until` or row-by-row fetches at the eager read's
-  snapshot. Only an inert target list (literals, columns, parameters) is cut to the first
-  row: which row is first is the plan's, so a list that can fail runs over every row on
-  both builds. `docs/scope.md` § An `EXISTS` stops at its first row where that is
+- **An `EXISTS` runs what 18.7's `simplify_EXISTS_query` keeps, and its filter stops at
+  its first match only where the planner proved the rest unobservable.** Where 18.7 drops
+  the target list (with `ORDER BY`, `DISTINCT`, a `GROUP BY` with no aggregate, a `LIMIT`
+  that cannot empty it), pglet evaluates none of them (`Plan::exists_source`) where plan
+  time typed all of them (`exists_list_is_decided`, recorded as `TargetList::Dropped`);
+  where it keeps the sub-select whole (an aggregate, an `OFFSET`, a row-locking clause over
+  a table, …), or plan time leaves a type to evaluation, the whole sub-plan runs. 18.7's hashed and semi-join plans read every inner row, so a
+  filter that can fail runs whole; `EarlyStop::Unobservable` (set by the correlation
+  re-walk over `dml_residual_is_certain`'s whitelist, on a simplified sub-plan) lets one
+  that cannot stop, as it does a bare scan or equality probe with no filter, and the input
+  is then read lazily, through `Storage::scan_until` or row-by-row fetches at the eager
+  read's snapshot. `docs/scope.md` § An `EXISTS` stops at its first row where that is
   unobservable.
 - **In a grouping query, the scalar walk reads each aggregate's value by node, and an
   aggregate is only skipped when the branch it's in is decided by its shape alone.** A

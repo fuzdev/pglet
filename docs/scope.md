@@ -217,18 +217,31 @@ o.id AND 10 / g.v > 0) FROM o` over a few rows is `22012` there, a later row's `
 divided by. So pglet stops early only where stopping cannot be seen
 (`execute_exists_subquery`, `executor/query/correlated.rs`):
 
-- **A `LIMIT` that cannot empty the sub-plan is not run** — no `OFFSET`, and no count or
-  a constant positive one, the `LIMIT` 18.7's `simplify_EXISTS_query` drops
-  (`Plan::exists_body`).
-- **An inert target list is evaluated over the first row only**
-  (`Plan::exists_target_list_is_inert`): a `Project` directly under that `LIMIT` whose
-  items are literals, columns, parameters or bound values, which cannot fail on one row
-  and not another. A list that can fail is evaluated over every row, as is any list under
-  a sort, a `DISTINCT`, a grouping, a window, an `OFFSET` or a `LIMIT` not peeled. 18.7
-  drops the list (`simplify_EXISTS_query`), but which row would be first is the plan's: a
-  range probe yields key order and the stripped build's `Filter(Scan)` `RowId` order, so
-  evaluating the first row alone answered on one build and refused on the other
-  (`select/exists_first_row_target_list_range_index_loud.sql`, `EDGES.md` row 320).
+- **Where 18.7 simplifies the sub-plan, its target list is not evaluated**
+  (`Plan::exists_source`). `simplify_EXISTS_query` drops the target list with `ORDER BY`,
+  `DISTINCT [ON]`, a `GROUP BY` with no aggregate and a `LIMIT` that is NULL or a positive
+  constant — a `LIMIT $N` too, under the custom plan that folds the bound value; a named
+  statement's generic plan, from its sixth execution, keeps the `LIMIT` and the list, where
+  pglet answers as the custom plan every time (`EDGES.md` row 348, row 200's precedent) — so pglet
+  runs only the node below them, and the sub-plan is true when that has a row. A no-`FROM`
+  select's one row (`Plan::Values`) is its target list and has a row. 18.7 keeps the whole
+  sub-select under an aggregate, `HAVING`, a set operation, a window function, a
+  set-returning function in the target list (pglet accepts only `unnest` there), an `OFFSET` (`OFFSET NULL` included, parsed as `OFFSET 0`), a
+  `LIMIT` of 0, or a row-locking clause of the sub-select's own level over a table or a
+  derived table, or with an `OF` list (`Expr::Exists`'s `locking`, which the parser records
+  per level); there the whole sub-plan runs, as before, where 18.7 reads it only to its first row, or to none
+  under `LIMIT 0` (`EDGES.md` row 320; `select/exists_target_list_*.sql`).
+- **Only a dropped part plan time typed whole is dropped.** 18.7 drops it after parse
+  analysis, so it still raises the part's type errors; pglet raises some only as it
+  evaluates (a function's argument types, most arithmetic, a cast of a column, a
+  `regclass` literal). The planner drops the part only where every expression in it is on
+  `planner::coercion`'s `exists_list_is_decided` allowlist — literals, values the parser
+  folded (`Expr::Bound`; a client's `$N` is evaluated), columns whose type its scope holds
+  for certain (not, for example, a catalog view's, a `FROM` `unnest`'s, a `JOIN … USING` merged one, or a `LATERAL` derived table's that reads an enclosing row), casts of a string literal, `IS [NOT] NULL`, comparisons,
+  pattern matches, containment, `||` and `IN` lists over typed operands, `+ - * /` over
+  numeric ones and `%` over integer or `numeric` ones — and records it as `TargetList::Dropped`, which the executor reads. Any
+  other part is evaluated whole, as before (`EDGES.md` row 320). The allowlist widens as
+  plan time learns to type more.
 - **The filter stops at its first match only under `EarlyStop::Unobservable`**, a plan
   fact on the expression beside `Correlation`. The correlation re-walk sets it
   (`planner::correlation`'s `early_stop_verdict`) when the filter over `Plan::exists_source`
@@ -236,12 +249,12 @@ divided by. So pglet stops early only where stopping cannot be seen
   `dml_residual_is_certain`, the whitelist a write's probe keeps: conjuncts that cannot
   fail once planning accepted the statement and call nothing, an enclosing column admitted
   where `ColumnScope::comparison_with_enclosing_is_legal` proves the pair has an operator
-  — and the target list is inert. Over such a filter the rows after the first match raise
-  nothing and run nothing, and nothing reads which row matched, so whether they are read
-  changes no answer on either build. "Cannot fail" is pglet's comparisons': 18.7 compares
+  — and only where the list is dropped. Over such a filter the rows after the
+  first match raise nothing and run nothing, and nothing reads which row matched, so
+  whether they are read changes no answer on either build. "Cannot fail" is pglet's comparisons': 18.7 compares
   a `numeric` with a `double precision` through a per-row cast that raises `22003` for
   `1e400`, which pglet's comparison does not (`EDGES.md` row 149's residual). Anything else runs over every
-  row: a conjunct that can fail, an `OR`, a nested sub-plan, a join, a sort.
+  row: a conjunct that can fail, an `OR`, a nested sub-plan, a join.
 
 - **Under that verdict the input is read lazily too** (`filter_first_match`,
   `executor/query/mod.rs`): a scan hands its rows over one at a time
@@ -256,8 +269,8 @@ divided by. So pglet stops early only where stopping cannot be seen
 
 The verdict is monotone as `Correlation` is, so a pass over an incomplete chain sets a
 sound one. The stripped build has no whitelist and proves none: its `EXISTS` filters read
-every row, with the same answers. A sub-plan with no filter — its one relation, a scan or
-an equality probe, bare under an inert target list (`EXISTS (SELECT 1 FROM t)`, a
+every row, with the same answers. A simplified sub-plan with no filter — its one relation,
+a scan or an equality probe (`EXISTS (SELECT 1 FROM t)`, a
 correlated `NOT EXISTS (SELECT 1 FROM g WHERE g.k = o.id)` planned as a probe on `g.k`) —
 evaluates nothing over its rows, so the verdict proves it unobservable too and it is read
 to its first row. `EDGES.md` row 320 holds what stays.

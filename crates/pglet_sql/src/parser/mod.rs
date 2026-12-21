@@ -42,7 +42,8 @@ use std::collections::{HashMap, HashSet};
 use crate::catalog::Schema;
 use crate::lexer::{Keyword, Lexer, PgClass, TokenKind};
 use crate::planner::{
-    Expr, LockWait, Plan, SetOpKind, SetOpOuterTypes, SetOpTyping, SideReferenceTypes, build_set_op,
+    Expr, LockWait, Plan, RowLocking, SetOpKind, SetOpOuterTypes, SetOpTyping, SideReferenceTypes,
+    build_set_op,
 };
 use crate::types::TypeOid;
 use crate::{Error, Result};
@@ -592,6 +593,11 @@ struct Parser<'a> {
     /// [`parse`] reads it at the statement's end and wraps a read in
     /// [`Plan::LockRows`], the fact a host takes the writer on.
     saw_locking_clause: bool,
+    /// The row-locking clause of the query level being parsed — one written on it, not on
+    /// a level it encloses. Saved and cleared at each level's start and restored at its
+    /// end ([`Self::in_expr_subquery`], [`Self::in_from_item`]), so an `EXISTS` reads its
+    /// sub-select's alone (`Expr::Exists`'s `locking`).
+    level_locking: RowLocking,
     /// The clauses over the whole of the query `parse_select` parsed last, which a
     /// parenthesized query's clauses merge into (`select::QueryClauses::merge`).
     carried_clauses: select::QueryClauses,
@@ -695,6 +701,7 @@ impl<'a> Parser<'a> {
             before_analysis_errors: Vec::new(),
             saw_skip_locked: false,
             saw_locking_clause: false,
+            level_locking: RowLocking::None,
             carried_clauses: select::QueryClauses::default(),
             with_clause_verdict: None,
             with_clause_arity_verdict: None,
@@ -775,6 +782,7 @@ impl<'a> Parser<'a> {
     fn reset_for_reparse(&mut self) {
         self.before_analysis_errors.clear();
         self.saw_locking_clause = false;
+        self.level_locking = RowLocking::None;
         self.lock_wait_policy_refusal = None;
         self.lock_wait = None;
         self.analysis_refusal = None;
@@ -794,7 +802,9 @@ impl<'a> Parser<'a> {
     /// [`Self::expr_subquery_depth`], restored however `f` returns.
     fn in_expr_subquery<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         self.expr_subquery_depth += 1;
+        let level_locking = std::mem::take(&mut self.level_locking);
         let out = f(self);
+        self.level_locking = level_locking;
         self.expr_subquery_depth -= 1;
         out
     }
@@ -806,9 +816,11 @@ impl<'a> Parser<'a> {
     /// is a recorded over-rejection; see [`Self::expr_subquery_depth`].
     fn in_from_item<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         let saved = std::mem::take(&mut self.expr_subquery_depth);
+        let level_locking = std::mem::take(&mut self.level_locking);
         self.from_item_enclosing_depth += saved;
         let out = f(self);
         self.from_item_enclosing_depth -= saved;
+        self.level_locking = level_locking;
         self.expr_subquery_depth = saved;
         out
     }

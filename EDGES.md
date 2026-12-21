@@ -425,7 +425,9 @@ inside a table.
 | 317 | a `numeric` raised to a negative integer power whose exact value lies near a last-digit boundary — `3.25 ^ (-7)`, `power(-3.25, -7)` | `0.0002611057724280560`, `-0.0002611057724280560` | `0.0002611057724280559`, `-0.0002611057724280559` (the correctly rounded value) | **silent** — a last digit | — none; a faithful fixture is red | rounds its last digit differently |
 | 318 | `substring`'s and `lpad` / `rpad`'s integer arguments, read from the value rather than resolved as an overload — an `int8` there, a string literal there, a `FROM` pattern over `bytea` | an `int8` accepted (`substring(b, 2::int8)`, `lpad('x', 5::int8)` answer); a string literal `42883` (`substring(b, '2')`, `substring('abc', '2')`); `substring(b FROM 'x')` `42883` | `42883` for the `int8`; the literal read as `int4` over `bytea` (`\x0203`) and as the `text` regex overload's pattern over `text` (empty); `22P02` | **silent** for the `int8`, loud for the rest | — none; a faithful fixture is red | read their integer arguments from the value |
 | ~~319~~ | **closed** — an uncorrelated sub-plan whose query calls `random()`, `gen_random_uuid()` or `clock_timestamp()` — a scalar subquery `(SELECT random())`, an `IN (SELECT (random() * 6)::int)` — read for each row of an outer query | was evaluated again for each outer row; now run once per statement, on first use | the sub-plan run once — an `InitPlan`, a hashed `SubPlan`, or a semi-join's inner side — and its value shared by every row | closed — **silent** residual: a sub-plan reading a data-modifying or recursive `WITH` entry's rows still runs per row (the bullet) | `select/sublink_once_*`, `crates/pglet/tests/run_once.rs` | was evaluated again for each outer row |
-| 320 | an input — a `FROM` relation, a derived table, a join side, a sub-plan — whose rows raise where the reader above it would stop early or discard them: `LIMIT 1` / `LIMIT 0`, an `EXISTS` whose filter or target list can fail, an outer `WHERE false`, a join with an empty table | the input's error — `22012`, `22P02` | the answer from the rows it reads: `-1`, `t`, no rows | loud — an over-refusal | — none; a faithful fixture is red; `select/exists_first_row_target_list_range_index_loud.sql` holds the `EXISTS` target-list member at its over-refusal on both builds | is evaluated whole |
+| 320 | an input — a `FROM` relation, a derived table, a join side, a sub-plan — whose rows raise where the reader above would stop early or discard them: `LIMIT 1` / `LIMIT 0`, an `EXISTS` whose filter, or a target list 18.7 keeps or plan time leaves untyped, can fail, `WHERE false`, an empty join side | the input's error — `22012`, `22P02` | the answer from the rows it reads: `-1`, `t`, `f`, no rows | loud — an over-refusal | — none; a faithful fixture is red; `select/exists_target_list_limit_zero_loud.sql` and `…_evaluated_*_loud.sql` hold `EXISTS` members at their over-refusal on both builds | is evaluated whole |
+| 348 | an `EXISTS` sub-select under `LIMIT $N` whose target list fails on its first row, run as a named statement six times or more | `t` at every execution | `t` five times, then `22012` once its generic plan is chosen | silent — an answer where 18.7 refuses | — none; a fixture binds its statement once | generic plan keeps the `LIMIT` |
+| 349 | `OFFSET ALL`, which 18.7's grammar does not have | accepted as no offset: `SELECT 1 OFFSET ALL` answers its row | `42601 syntax error at or near "ALL"` | silent — an answer where 18.7 refuses | — none; a faithful fixture is red | `OFFSET ALL` is accepted |
 | 340 | a `WHERE` conjunct whose only sub-plan reads no row of the query — `WHERE (SELECT 1/(x-x) FROM generate_series(1,1) x) > 0` — over a scan that yields no row | no rows: the conjunct is evaluated per row, and there is none | `22012`: the conjunct is a one-time filter, run ahead of the scan | **silent** — an answer where 18.7 raises | — none; a faithful fixture is red | is never run over no row |
 | 245 | an `UPDATE` or `ON CONFLICT DO UPDATE` `SET` target that is not a bare column name — for example the multiple-column `SET (a, b) = …`, a subscripted `SET x[1] = …`, or a dotted `SET t.a = …` | `42601` syntax error at the target | answers — `SET (a, b) = (b, a)` swaps, `SET x[1] = 10, x[2] = 20` writes both; `0A000` for `SET (a) = (b)`; `42703` / `42804` for a dotted target naming the table or a non-composite column | loud — an over-refusal, and a wrong code at `SET (a) = (b)` and a dotted target | — none; a faithful fixture is red | A `SET` target pglet's parser does not read |
 | 121 | 18.6's **function-style type coercion** `typename(expr)` — `regclass('t')`, `int4(1)`, `text(1)`, `int8(1)`, `bool(1)`, `float8(1)`, `date('2020-01-01')`, and double-quoted `"varchar"('ab')` / `"numeric"(1)` | `0A000 function not supported: <name>` — the name reaches `build_call`'s default arm, never a type position | the coercion's answer — `t`, `1`, `1`, `1`, `t`, `1`, `2020-01-01`, `ab`, `1` | **loud over-rejection** | — deliberately none: an `@expect-error` fixture would be green (18.6 accepts, so any pglet error passes) and would pin the over-rejection in place | A function-style type coercion is not a cast pglet reads |
@@ -22767,24 +22769,33 @@ inside a table.
 
   **The `EXISTS` member is narrower** (`execute_exists_subquery`,
   `executor/query/correlated.rs`; `docs/scope.md` § An `EXISTS` stops at its first row where
-  that is unobservable), but only where stopping cannot be seen, so every member below
-  stands. Its filter stops at its first match only where it cannot fail and the target list
-  is inert (literals, columns, parameters), and its input (a scan or an equality probe) is
-  then read only to that match, so no row past it is read at all (a scan or probe with no
-  filter, to its first row); one that can fail still
-  runs over every row, since 18.7's choice there is a plan's (a correlated `EXISTS` over a
-  few rows takes the hashed alternative and raises a later row's error,
-  `select/exists_first_row_filter_can_fail_raises.sql`). A target list that can fail is
-  evaluated over every row too: 18.7's `simplify_EXISTS_query` drops it, but which row
-  would be first is the plan's — over `r (x, v)` holding `(2, 0)`, `(1, 5)`,
-  `EXISTS (SELECT 10/v FROM r WHERE x > 0)` read `(1, 5)` first under a range probe on `x`
-  and `(2, 0)` under the stripped build's scan, so evaluating the first row alone answered
-  `t` on one build and `22012` on the other (measured;
-  `select/exists_first_row_target_list_range_index_loud.sql` holds both builds at
-  `22012`). Making the two builds read the same first row (a range or GIN probe's rows in `RowId`
-  order) would only narrow the target-list member, since a first row that fails still
-  refuses where 18.7 answers; closing it needs a target list dropped where every refusal
-  pglet raises in it is one 18.7 raises at parse analysis.
+  that is unobservable). Where 18.7's `simplify_EXISTS_query` drops the target list — with
+  `ORDER BY`, `DISTINCT [ON]`, a `GROUP BY` with no aggregate, and a `LIMIT` that is NULL or
+  positive — pglet evaluates none of them either (`Plan::exists_source`), so
+  `EXISTS (SELECT 1/(i-2) FROM g)` is `t` on both (`select/exists_target_list_dropped_*.sql`),
+  but only where plan time decided every type question the dropped part holds
+  (`planner::coercion`'s `exists_list_is_decided`): literals, values the parser folded,
+  columns whose type plan time holds for certain (not, for example, a catalog view's, a `FROM` `unnest`'s, a `JOIN … USING` merged one, or a `LATERAL` derived table's that reads an enclosing row), casts of a string
+  literal, `IS [NOT] NULL`, comparisons, pattern matches, containment, `||` and `IN` lists
+  over typed operands, `+ - * /` over numeric ones and `%` over integer or `numeric` ones.
+  Anything else — a function call, a cast of a column, a scalar subquery, a client's `$N`,
+  arithmetic over another pair — is evaluated whole as before, since dropping it could
+  skip a refusal pglet raises (`lower(v)` over an `int` is `42883` on both,
+  `select/exists_target_list_evaluated_*.sql`); so `SELECT EXISTS (SELECT 10/v, random()
+  FROM r)` is `22012` here and `t` there (`…_evaluated_volatile_loud.sql`). An `OF` list
+  keeps the sub-select whole too: 18.7 keeps one naming a relation and refuses one naming
+  anything else. Where 18.7 keeps the whole sub-select — an aggregate, `HAVING`, a set operation, a window
+  function, a set-returning function in the list, an `OFFSET`, a row-locking clause over a relation, a
+  `LIMIT` of 0 — pglet evaluates it whole while 18.7 reads it only to its first row: over
+  `r (x, v)` holding `(2, 0)`, `(1, 5)`, `SELECT EXISTS (SELECT 10/v, count(*) FROM r GROUP
+  BY v)` is `t` there (its first group is `v = 5`) and `22012` here, and under `LIMIT 0`
+  18.7 reads no row and answers `f` (measured, 18.7;
+  `select/exists_target_list_limit_zero_loud.sql`). Its filter stops at its first match
+  only where it cannot fail, and its input (a scan or an equality probe) is then read only
+  to that match, so no row past it is read at all (a scan or probe with no filter, to its
+  first row); one that can fail still runs over every row, since 18.7's choice there is a
+  plan's (a correlated `EXISTS` over a few rows takes the hashed alternative and raises a
+  later row's error, `select/exists_first_row_filter_can_fail_raises.sql`).
   Measured on the native server over `g (i INT)` holding 1, 2, 3, an empty `ee (a INT)`, and
   `ds (s TEXT)` holding `'5'`, `'abc'` (18.6 oracle):
 
@@ -22796,7 +22807,6 @@ inside a table.
   | `SELECT (SELECT 1/(i-2) FROM g LIMIT 1)` | `22012` | `-1` |
   | `SELECT i FROM g WHERE i = 1 OR 1/(i-2) = 0 LIMIT 1` | `22012` | `1` |
   | `SELECT u, 1/(u-2) FROM (SELECT unnest(ARRAY[1,2,3]) u) s LIMIT 1` | `22012` | the row `1`, `-1` |
-  | `SELECT EXISTS (SELECT 1/(i-2) FROM g)` | `22012` | `t` |
   | `SELECT EXISTS (SELECT 1 FROM ds WHERE s::int > 0)` | `22P02` | `t` |
   | `SELECT s FROM ds WHERE s::int > 0 LIMIT 1` | `22P02` | `5` |
   | `SELECT * FROM (SELECT 1/(i-2) AS x FROM g) s WHERE false`, and `WHERE 1 = 0` | `22012` | no rows |
@@ -22816,6 +22826,29 @@ inside a table.
   every member measured — an over-refusal. A `nextval` past the `LIMIT`, which would advance
   the sequence for rows 18.6 never reads, does not reach it: in a `FROM` query it is `0A000`
   here, measured. Reach: ordinary. No fixture: a faithful one is red.
+
+- **348 · A `LIMIT $N` under `EXISTS` is dropped as a custom plan drops it, at every execution.**
+  `simplify_EXISTS_query` drops a `LIMIT` only once it folds to a constant, and a `$N`
+  folds only in a custom plan (`plancache.c`'s `choose_custom_plan`: the first five
+  executions of a statement, then a generic plan when its estimated cost is no worse than
+  the custom plans' average). The generic plan
+  keeps the `LIMIT`, so the sub-select keeps its target list and reads it to its first row.
+  pglet reads the bound value at each execution (`execute_exists_subquery`), the custom-plan
+  answer every time — row 200's precedent. Measured on 18.7 over `t (x INT, v INT)` holding
+  `(2, 0)`, `(1, 5)`: `PREPARE s(int8) AS SELECT EXISTS (SELECT 10/v FROM t LIMIT $1)`, then
+  `EXECUTE s(1)` is `t` five times and `22012` from the sixth, as a node-pg named statement
+  is; under `plan_cache_mode = force_generic_plan` the first execution is `22012`. pglet
+  answers `t` each time. **Silent.** Reach: rare — a list that fails, under a parameterized
+  `LIMIT`, in a prepared statement run repeatedly. No fixture: a fixture binds its
+  statement once, which is the custom plan.
+
+- **349 · `OFFSET ALL` is accepted.** `gram.y`'s `offset_clause` takes an expression or a
+  `select_fetch_first_value`, and `ALL` is neither, so 18.7 refuses `SELECT 1 OFFSET ALL`
+  with `42601 syntax error at or near "ALL"` (measured, 18.7). pglet's `parse_limit_count`
+  reads one count grammar for both clauses, `ALL` among its spellings for `LIMIT`, so
+  `OFFSET ALL` is accepted here and read as `OFFSET 0`, answering the row. **Silent**, and
+  harmless in what it answers: no row is skipped. Reach: rare. No fixture: a faithful one
+  is red.
 
 - **340 · A `WHERE` sub-plan that reads no row of the query is never run over no row.**
   18.7 plans a qual that references no relation of its level — a conjunct whose only

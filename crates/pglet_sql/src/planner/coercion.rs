@@ -3861,6 +3861,131 @@ fn certain_operand_type(expr: &Expr, scope: &ColumnScope) -> Option<TypeOid> {
     }
 }
 
+/// Whether plan time decided every type question in `expr`, an expression of the part
+/// of an `EXISTS` sub-plan 18.7's `simplify_EXISTS_query` drops (its target list, `ORDER
+/// BY`, `DISTINCT ON`, `GROUP BY` keys; `Plan::exists_source`) — the allowlist that lets
+/// pglet drop it too. `scope` is the sub-plan's level chained in front of the enclosing
+/// ones.
+///
+/// 18.7 drops that part after parse analysis, so it raises every type error the part
+/// holds and no data error. pglet raises some of its type errors only as it evaluates —
+/// a function's argument types, arithmetic over a pair `eval_arithmetic` refuses, a cast
+/// of a column, a `regclass` or sequence name — so dropping such an expression would
+/// answer where 18.7 refuses. The members are the shapes for which nothing is left to
+/// evaluation but data errors:
+///
+/// - a literal, a value the parser folded (`Expr::Bound`), a column this scope binds (a
+///   catalog view's column it does not know is bound only as it is read), and an alias
+///   of a member — not a `$N` (`Expr::Parameter`), which is read as it is evaluated;
+/// - a cast of a string or `NULL` literal, which `validate_const_casts` converts at plan
+///   time (a typmod'd one waits for evaluation and is not here);
+/// - `IS [NOT] NULL` over a member;
+/// - a comparison, `LIKE`/`ILIKE`, a regex match, `@>`/`<@`, `||` or `starts_with`
+///   between two typed operands, and `x IN (…)` over typed operands — the operators the
+///   plan-time gates (`check_expr_node_semantics`) resolve once both types are known;
+/// - `+ - * /` between two numeric operands and `%` between two integer or `numeric`
+///   ones, each typed or itself such arithmetic (`exists_numeric_class`): plan time
+///   resolves no arithmetic, but 18.7 has an operator for every such pair, so evaluating
+///   one could raise only a data error.
+///
+/// A typed operand is a literal, a folded value, a cast of a string or `NULL` literal, or
+/// a column whose type this scope holds for certain (`ColumnScope::column_type_certain`),
+/// under an optional alias: the type the gate reads is then the one 18.7 resolves.
+/// Anything else is evaluated with its sub-plan, as before — the over-refusal `EDGES.md`
+/// row 320 records, never an answer 18.7 refuses.
+///
+/// Each type question plan time learns to decide widens this — a `regclass` literal, a
+/// sequence name, the explicit-cast pair rule, an unknown literal in arithmetic — and it
+/// retires when plan time decides every type question an expression holds.
+pub(super) fn exists_list_is_decided(expr: &Expr, scope: &ColumnScope) -> bool {
+    match expr {
+        Expr::Literal(_) | Expr::Bound(_) => true,
+        Expr::Column { table, name } => scope.certain_column_type(table.as_deref(), name).is_some(),
+        Expr::Alias { expr, .. } | Expr::IsNull(expr) | Expr::IsNotNull(expr) => {
+            exists_list_is_decided(expr, scope)
+        }
+        Expr::Cast { expr: inner, .. } => {
+            matches!(**inner, Expr::Literal(Literal::String(_) | Literal::Null))
+        }
+        Expr::BinaryOp { left, op, right } => {
+            let typed = || {
+                exists_typed_operand(left, scope).is_some()
+                    && exists_typed_operand(right, scope).is_some()
+            };
+            match op {
+                BinaryOp::Concat | BinaryOp::StartsWith => typed(),
+                _ if comparison_symbol(*op).is_some()
+                    || like_symbol(*op).is_some()
+                    || regex_symbol(*op).is_some()
+                    || containment_symbol(*op).is_some() =>
+                {
+                    typed()
+                }
+                _ => exists_numeric_class(expr, scope).is_some(),
+            }
+        }
+        Expr::InList {
+            expr: subject,
+            list,
+            ..
+        } => {
+            exists_typed_operand(subject, scope).is_some()
+                && list
+                    .iter()
+                    .all(|item| exists_typed_operand(item, scope).is_some())
+        }
+        _ => false,
+    }
+}
+
+/// Whether `expr` is arithmetic [`exists_list_is_decided`] admits, or a typed numeric
+/// operand of it: `Some(true)` where 18.7 types it `int2`, `int4`, `int8` or `numeric`,
+/// `Some(false)` where `real` or `double precision`, `None` where it is neither or not
+/// admitted. Every `+ - * /` between two of those types has an operator on 18.7, and
+/// every `%` between two exact ones, and the result is exact exactly where both
+/// operands are (measured over every ordered pair), so a nested `10 / (o.x - 1)` is
+/// classed without naming its type.
+fn exists_numeric_class(expr: &Expr, scope: &ColumnScope) -> Option<bool> {
+    if let Expr::BinaryOp { left, op, right } = expr {
+        let (l, r) = (
+            exists_numeric_class(left, scope)?,
+            exists_numeric_class(right, scope)?,
+        );
+        return match op {
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => Some(l && r),
+            BinaryOp::Mod if l && r => Some(true),
+            _ => None,
+        };
+    }
+    match exists_typed_operand(expr, scope)? {
+        TypeOid::Int2 | TypeOid::Int4 | TypeOid::Int8 | TypeOid::Numeric => Some(true),
+        TypeOid::Float4 | TypeOid::Float8 => Some(false),
+        _ => None,
+    }
+}
+
+/// An operand's type where [`exists_list_is_decided`] may rely on it: a literal's, a
+/// folded value's, a cast string or `NULL` literal's target, or a column's this scope
+/// holds for certain.
+fn exists_typed_operand(expr: &Expr, scope: &ColumnScope) -> Option<TypeOid> {
+    match expr {
+        Expr::Column { table, name } => scope
+            .column_type_certain(table.as_deref(), name)
+            .then(|| scope.certain_column_type(table.as_deref(), name))
+            .flatten(),
+        Expr::Literal(lit) => lit.infer_type(),
+        Expr::Bound(value) => value.type_oid(),
+        Expr::Cast {
+            expr: inner,
+            target_type,
+        } if matches!(**inner, Expr::Literal(Literal::String(_) | Literal::Null)) => {
+            Some(*target_type)
+        }
+        Expr::Alias { expr, .. } => exists_typed_operand(expr, scope),
+        _ => None,
+    }
+}
+
 /// The **enum identity** an expression carries in this clause's namespace — the one
 /// plan-time instantiation of `executor::expr`'s exhaustive walk.
 ///

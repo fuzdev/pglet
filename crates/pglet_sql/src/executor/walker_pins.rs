@@ -172,8 +172,8 @@ use crate::catalog::Schema;
 use crate::parser::parse;
 use crate::planner::{
     AggregateFunc, BinaryOp, BoolTest, BuiltinFn, ColumnSizeOrigin, CorrelationFact, EarlyStopFact,
-    Expr, LeafScope, Literal, MathFunc, Plan, PlannerScope, SequenceFunc, StringFunc, TypeScope,
-    Typmod, VariadicFunc, WindowFunc,
+    Expr, LeafScope, Literal, MathFunc, Plan, PlannerScope, SequenceFunc, StringFunc,
+    TargetListFact, TypeScope, Typmod, VariadicFunc, WindowFunc,
 };
 use crate::types::{ColumnDesc, TypeOid, Value};
 
@@ -367,6 +367,8 @@ fn variants_with_no_unknown_ness_to_carry_agree_on_both_walks() {
                 negated: false,
                 correlation: CorrelationFact::UNPROVEN,
                 early_stop: EarlyStopFact::UNPROVEN,
+                target_list: TargetListFact::EVALUATED,
+                locking: crate::planner::RowLocking::None,
             },
             TypeOid::Bool,
         ),

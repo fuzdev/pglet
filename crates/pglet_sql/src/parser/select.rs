@@ -16,8 +16,8 @@ use crate::catalog::CatalogTable;
 use crate::lexer::{Keyword, TokenKind};
 use crate::planner::{
     CertainTypes, ColumnScope, EnclosingColumns, Expr, FromFunction, JoinType, LimitCount, Literal,
-    LockWait, OrderKey, Plan, PlannerScope, SelectParts, SetOpKind, TypeScope, UsingMatch,
-    certain_unnest_element_type, contains_aggregate, contains_unnest, contains_window,
+    LockWait, OrderKey, Plan, PlannerScope, RowLocking, SelectParts, SetOpKind, TypeScope,
+    UsingMatch, certain_unnest_element_type, contains_aggregate, contains_unnest, contains_window,
     lower_select, plan_no_from_distinct_on, plan_no_from_order_limit, plan_set_op_order_limit,
     resolve_correlated_subplans, resolve_entries_gated, unify_values_columns, using_column_match,
 };
@@ -827,7 +827,9 @@ impl Parser<'_> {
     ///
     /// A non-negative integer literal → `Const` (a fractional literal rounds to
     /// nearest, matching Postgres's numeric→int8 cast); a `$N` → `Param`;
-    /// `ALL`/`NULL` → `None` (unbounded — Postgres treats both as no limit). A
+    /// `ALL`/`NULL` → `None` (unbounded — Postgres treats both as no limit), or for an
+    /// `OFFSET` a `Const(0)`, which skips the same nothing (`OFFSET ALL` is accepted here
+    /// though 18.7 refuses it). A
     /// **negative** count fails loud (`2201W`/`2201X`) and an **overflowing** one
     /// fails loud (`22003`), matching Postgres — previously both silently became
     /// "unbounded" (returning every row). A non-constant expression, which pglet
@@ -859,10 +861,14 @@ impl Parser<'_> {
                 self.params_seen += 1;
                 Ok(Some(LimitCount::Param(index)))
             }
-            // `ALL`/`NULL` → no bound (Postgres treats both as unbounded).
+            // `ALL`/`NULL` → no bound (Postgres treats both as unbounded for `LIMIT`). An
+            // `OFFSET NULL` skips nothing, as `OFFSET 0` does, and is kept as that: it is
+            // still a written `OFFSET`, which keeps 18.7 from simplifying an `EXISTS`
+            // (`Plan::exists_source`). `OFFSET ALL` is not 18.7's grammar (`42601`); it is
+            // accepted here and read the same way (`EDGES.md` row 349).
             TokenKind::Keyword(Keyword::All | Keyword::Null) => {
                 self.ts.bump()?;
-                Ok(None)
+                Ok(matches!(clause, LimitClause::Offset).then_some(LimitCount::Const(0)))
             }
             _ => Err(self.ts.error(&format!(
                 "{} must be a constant, parameter, ALL, or NULL",
@@ -951,9 +957,13 @@ impl Parser<'_> {
             self.parse_lock_strength()?;
             self.saw_locking_clause = true;
             // Optional `OF table[, …]` — the locked relations (a ColId list). The
-            // names are validated then discarded (the `OF` list is a no-op for pglet).
+            // names are validated then discarded (the `OF` list is a no-op for pglet);
+            // that one was written is kept for an `EXISTS` ([`RowLocking::Named`]).
             if self.eat_ident("of")? {
                 self.comma_list(|p| p.expect_name("a table name in FOR ... OF"))?;
+                self.level_locking = RowLocking::Named;
+            } else if self.level_locking == RowLocking::None {
+                self.level_locking = RowLocking::Unnamed;
             }
             // Optional wait policy: `NOWAIT` or `SKIP LOCKED`, each one a host honours when
             // it takes the writer ([`LockWait`]). A policy it cannot honour — beside an

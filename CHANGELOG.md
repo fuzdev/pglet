@@ -12,14 +12,24 @@ released version under a fresh `## Unreleased` declaring a patch.
 <!-- bump: patch -->
 
 - perf: an `EXISTS` / `NOT EXISTS` stops at its first match where nothing past it can be
-  seen: a filter over one table that cannot fail (column comparisons, `IS [NOT] NULL`) under
-  a target list of literals, columns or parameters, correlated or not; no answer changes,
-  and a filter or target list that can fail still runs over every row
+  seen: a filter over one table that cannot fail (column comparisons, `IS [NOT] NULL`),
+  correlated or not, in a sub-select whose target list is dropped (below); no answer changes,
+  and a filter that can fail still runs over every row
 - perf: such an `EXISTS` also reads its input only to that first match: the table scan or
   equality index probe below the filter hands its rows over one at a time instead of reading
   them all first, on the package's B+tree store, inside a transaction block too. An `EXISTS` over a bare table or equality probe, with no filter
   (`EXISTS (SELECT 1 FROM t)`, `NOT EXISTS (SELECT 1 FROM g WHERE g.k = o.id)` over an index
   on `g.k`), now reads only its first row the same way
+- fix: an `EXISTS` / `NOT EXISTS` no longer evaluates its sub-select's target list, `ORDER
+  BY`, `DISTINCT` or a `GROUP BY` with no aggregate where PostgreSQL drops them, so
+  `EXISTS (SELECT 10 / v FROM t)` answers `t` over a row with `v = 0` (was `22012`); a
+  sub-select PostgreSQL keeps whole (an aggregate, `HAVING`, an `OFFSET`, `LIMIT 0`, a
+  `FOR UPDATE` over a table, a `FOR UPDATE OF` list) still runs whole. A list is dropped
+  only where pglet types all of it before running the query — literals, columns of user tables,
+  casts of a string literal, comparisons, `+ - * /` over numbers and `%` over integers and
+  `numeric` — so a list holding a function call, a cast of a column, a scalar subquery or
+  a `$N` parameter is still evaluated and still refuses as before (`lower(v)` over an
+  `int` is `42883`, as in PostgreSQL)
 
 ## 0.4.0
 

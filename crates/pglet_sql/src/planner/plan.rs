@@ -3075,33 +3075,155 @@ impl Plan {
         }
     }
 
-    /// An `EXISTS` sub-plan with a `LIMIT` that cannot empty it peeled off: one with no
-    /// `OFFSET` and no count or a constant positive one, the `LIMIT` 18.7's
-    /// `simplify_EXISTS_query` drops. Its target list, if it has one, is the node this
-    /// answers.
+    /// What 18.7's `simplify_EXISTS_query` keeps of an `EXISTS` sub-plan, where pglet
+    /// keeps the same: the node under the target list and the clauses it drops — a
+    /// `LIMIT` that cannot empty it, `ORDER BY`, `DISTINCT [ON]`, a `GROUP BY` with no
+    /// aggregate — with the `$N` of a `LIMIT` whose bound value decides (a NULL or
+    /// positive one drops it, as 18.7's custom plan folds it). `None` where 18.7 keeps
+    /// the whole query: an `OFFSET`, a set operation, an aggregate, `HAVING`, a window
+    /// function, a set-returning function in the list (an `unnest`, the one pglet accepts
+    /// there), or a row-locking clause of its own level (`locking`) with an `OF` list or
+    /// over a relation it locks (`Plan::locks_a_relation`). `None` too where an expression the dropped part
+    /// holds fails `admit`: the planner passes the predicate that says plan time decided
+    /// every type question in it (`planner::coercion`'s `exists_list_is_decided`), since
+    /// dropping an expression whose type error pglet raises only as it evaluates would
+    /// answer where 18.7 refuses.
     ///
-    /// The executor reads an `EXISTS` sub-plan through this and [`Self::exists_source`],
-    /// and the planner proves its [`EarlyStop`](super::EarlyStop) over the same node, so
-    /// the two agree on which filter may stop early.
+    /// None of the dropped clauses turns rows into none or none into rows, so the sub-plan
+    /// is true exactly when the node returned has a row, and nothing the dropped part
+    /// evaluates — `10 / v` in the list, a sort key — is evaluated at all. A `Values` here
+    /// is a no-`FROM` select's one row, its target list (a bare `VALUES` under `EXISTS` is
+    /// refused): it has a row and evaluates nothing. The planner records its verdict as
+    /// the expression's [`TargetList`](super::TargetList) and proves its
+    /// [`EarlyStop`](super::EarlyStop) over the node returned, and the executor reads a
+    /// dropped list back through this with `admit` true throughout, so the two agree on
+    /// which node is read and which filter may stop early.
     #[must_use]
-    pub fn exists_body(&self) -> &Self {
-        match self {
-            Self::Limit {
-                input,
-                limit: None | Some(LimitCount::Const(1..)),
-                offset: None,
-            } => input.exists_body(),
-            _ => self,
+    pub fn exists_source(
+        &self,
+        locking: super::RowLocking,
+        admit: &dyn Fn(&Expr) -> bool,
+    ) -> Option<(&Self, Option<usize>)> {
+        // An item 18.7's `hasAggs`, `hasWindowFuncs` or `hasTargetSRFs` sees: the query
+        // keeps its target list.
+        fn kept(expr: &Expr) -> bool {
+            if matches!(
+                expr,
+                Expr::Aggregate { .. } | Expr::Window { .. } | Expr::Unnest(_)
+            ) {
+                return true;
+            }
+            let mut found = false;
+            expr.for_each_child(|child| found = found || kept(child));
+            found
         }
+        let dropped = |expr: &Expr| !kept(expr) && admit(expr);
+        // Above the projection, a key that is a bare unqualified name the projection
+        // emits reads that output — computed and judged there — and nothing else. Any
+        // other key, a column the list does not project among them, is judged like the
+        // list: a catalog view binds an unknown column only as it is read.
+        let projects = |name: &str| {
+            let mut below = self;
+            loop {
+                below = match below {
+                    Self::Limit { input, .. }
+                    | Self::Sort { input, .. }
+                    | Self::DistinctOn { input, .. }
+                    | Self::Distinct { input }
+                    | Self::JunkFilter { input, .. } => input,
+                    Self::Project { exprs, .. } | Self::Aggregate { exprs, .. } => {
+                        return exprs.iter().any(|e| e.output_name() == name);
+                    }
+                    _ => return false,
+                };
+            }
+        };
+        let mut past_projection = false;
+        let output = |expr: &Expr, past_projection: bool| {
+            dropped(expr)
+                || (!past_projection
+                    && matches!(expr, Expr::Column { table: None, name } if projects(name)))
+        };
+        let mut node = self;
+        let mut param = None;
+        loop {
+            node = match node {
+                Self::Limit {
+                    input,
+                    limit,
+                    offset: None,
+                } => {
+                    match limit {
+                        None | Some(LimitCount::Const(1..)) => {}
+                        Some(LimitCount::Param(n)) if param.is_none() => param = Some(*n),
+                        Some(_) => return None,
+                    }
+                    input
+                }
+                Self::Sort {
+                    input, order_by, ..
+                } if order_by
+                    .iter()
+                    .all(|key| output(&key.expr, past_projection)) =>
+                {
+                    input
+                }
+                Self::DistinctOn { input, on_exprs }
+                    if on_exprs.iter().all(|key| output(key, past_projection)) =>
+                {
+                    input
+                }
+                Self::Distinct { input } | Self::JunkFilter { input, .. } => input,
+                Self::Project { input, exprs, .. } if exprs.iter().all(dropped) => {
+                    past_projection = true;
+                    input
+                }
+                Self::Aggregate {
+                    input,
+                    group_by,
+                    exprs,
+                    having: None,
+                    ..
+                } if !group_by.is_empty() && group_by.iter().chain(exprs).all(dropped) => {
+                    past_projection = true;
+                    input
+                }
+                Self::Filter { .. }
+                | Self::Scan { .. }
+                | Self::VirtualScan { .. }
+                | Self::Join { .. }
+                | Self::SubqueryScan { .. }
+                | Self::FunctionScan { .. }
+                | Self::CteScan { .. } => break,
+                Self::Values { rows, .. } if rows.iter().flatten().all(dropped) => break,
+                #[cfg(feature = "index_acceleration")]
+                Self::IndexScan { .. } | Self::IndexRangeScan { .. } | Self::GinScan { .. } => {
+                    break;
+                }
+                _ => return None,
+            };
+        }
+        match locking {
+            super::RowLocking::Named => return None,
+            super::RowLocking::Unnamed if node.locks_a_relation() => return None,
+            _ => {}
+        }
+        Some((node, param))
     }
 
-    /// What an `EXISTS` sub-plan's target list reads: [`Self::exists_body`]'s input when
-    /// that is a `Project`, else the body itself.
-    #[must_use]
-    pub fn exists_source(&self) -> &Self {
-        match self.exists_body() {
-            Self::Project { input, .. } => input,
-            body => body,
+    /// Whether a row-locking clause over this `FROM` would lock a relation: it reads a
+    /// table or a derived table, the relations `transformLockingClause` marks, as against
+    /// a function, a `WITH` query or no `FROM` at all, which it skips — so a locking
+    /// clause there leaves 18.7's `EXISTS` simplified.
+    fn locks_a_relation(&self) -> bool {
+        match self {
+            Self::Filter { input, .. } => input.locks_a_relation(),
+            Self::Join { left, right, .. } => left.locks_a_relation() || right.locks_a_relation(),
+            Self::SubqueryScan { cte_rank, .. } => cte_rank.is_none(),
+            Self::Scan { .. } | Self::VirtualScan { .. } => true,
+            #[cfg(feature = "index_acceleration")]
+            Self::IndexScan { .. } | Self::IndexRangeScan { .. } | Self::GinScan { .. } => true,
+            _ => false,
         }
     }
 
@@ -3117,34 +3239,6 @@ impl Plan {
             #[cfg(feature = "index_acceleration")]
             Self::IndexScan { table, alias, .. } => Some((table, alias.as_deref())),
             _ => None,
-        }
-    }
-
-    /// Whether an `EXISTS` sub-plan's target list ([`Self::exists_body`]'s `Project`, if
-    /// any) is inert: every item a literal, a column (`*` included), a parameter or a
-    /// bound value, under an optional alias. Evaluating such an item cannot fail on one
-    /// row and not another, and calls nothing, so evaluating the list over the first row
-    /// alone — or the first row being a different one — changes no answer.
-    ///
-    /// The first row is a plan's: a range or GIN probe yields its rows in key order and
-    /// the stripped build's `Filter(Scan)` in `RowId` order, so a list that can fail
-    /// (`10 / v`) is evaluated over every row on both builds, as 18.7's simplified plan
-    /// never does (`EDGES.md` row 320).
-    #[must_use]
-    pub fn exists_target_list_is_inert(&self) -> bool {
-        fn inert(expr: &Expr) -> bool {
-            match expr {
-                Expr::Literal(_)
-                | Expr::Column { .. }
-                | Expr::Parameter { .. }
-                | Expr::Bound(_) => true,
-                Expr::Alias { expr, .. } => inert(expr),
-                _ => false,
-            }
-        }
-        match self.exists_body() {
-            Self::Project { exprs, .. } => exprs.iter().all(inert),
-            _ => true,
         }
     }
 

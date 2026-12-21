@@ -3339,8 +3339,9 @@ fn a_nested_level_probes_its_index_with_an_enclosing_column() {
     }
 }
 
-// The verdict an `EXISTS` filter may stop at its first match on: proved only where the
-// filter over one relation cannot fail and calls nothing, or where the relation is bare.
+// The verdict an `EXISTS` filter may stop at its first match on: proved only where 18.7
+// simplifies the sub-plan (its target list never evaluated) and the filter over one
+// relation cannot fail and calls nothing, or the relation is bare.
 // No differential fixture can see a wrong `Unobservable` on a filter that cannot fail,
 // and the stripped build proves none, so the verdict itself is asserted here.
 #[cfg(feature = "index_acceleration")]
@@ -3373,10 +3374,20 @@ fn an_exists_filter_stops_early_only_where_it_cannot_fail() {
             "SELECT v FROM o WHERE NOT EXISTS (SELECT 1 FROM g WHERE g.oid = o.id)",
             EarlyStop::Unobservable,
         ),
-        // A bare relation under a target list that can fail.
+        // A bare relation under a target list that can fail: 18.7 drops the list.
         (
             "SELECT v FROM o WHERE EXISTS (SELECT 10 / g.x FROM g)",
-            EarlyStop::Unproven,
+            EarlyStop::Unobservable,
+        ),
+        // Under the clauses 18.7 drops with the list.
+        (
+            "SELECT v FROM o WHERE EXISTS (SELECT DISTINCT 10 / g.x FROM g \
+             WHERE g.oid = o.id ORDER BY 1)",
+            EarlyStop::Unobservable,
+        ),
+        (
+            "SELECT v FROM o WHERE EXISTS (SELECT g.x FROM g WHERE g.oid = o.id GROUP BY g.x)",
+            EarlyStop::Unobservable,
         ),
         // A conjunct that can fail on a later row.
         (
@@ -3394,15 +3405,29 @@ fn an_exists_filter_stops_early_only_where_it_cannot_fail() {
              AND EXISTS (SELECT 1 FROM g AS h WHERE h.oid = g.id))",
             EarlyStop::Unproven,
         ),
-        // A target list that can fail: the first match's row would be the only one it
-        // reads, and which row matches first is the plan's.
+        // A target list that can fail, which 18.7 drops: nothing reads which row
+        // matched first.
         (
             "SELECT v FROM o WHERE EXISTS (SELECT 10 / g.x FROM g WHERE g.oid = o.id)",
-            EarlyStop::Unproven,
+            EarlyStop::Unobservable,
         ),
-        // An `OFFSET`, which 18.7 does not simplify away.
+        // An `OFFSET`, which 18.7 does not simplify away: the sub-plan runs whole.
         (
             "SELECT v FROM o WHERE EXISTS (SELECT 1 FROM g WHERE g.id = 1 OFFSET 1)",
+            EarlyStop::Unproven,
+        ),
+        // An aggregate, a `HAVING` and a row-locking clause over the relation: the same.
+        (
+            "SELECT v FROM o WHERE EXISTS (SELECT max(g.x) FROM g WHERE g.oid = o.id)",
+            EarlyStop::Unproven,
+        ),
+        (
+            "SELECT v FROM o WHERE EXISTS (SELECT g.x FROM g WHERE g.oid = o.id \
+             GROUP BY g.x HAVING g.x > 0)",
+            EarlyStop::Unproven,
+        ),
+        (
+            "SELECT v FROM o WHERE EXISTS (SELECT 1 FROM g WHERE g.oid = o.id FOR UPDATE)",
             EarlyStop::Unproven,
         ),
         // A join under the filter: not one relation.
@@ -3410,15 +3435,89 @@ fn an_exists_filter_stops_early_only_where_it_cannot_fail() {
             "SELECT v FROM o WHERE EXISTS (SELECT 1 FROM g, o AS p WHERE g.oid = p.id)",
             EarlyStop::Unproven,
         ),
+        // A list whose types plan time leaves to evaluation — a cast of a column, an
+        // arithmetic pair outside the numeric family — is evaluated whole, as before.
+        (
+            "SELECT v FROM o WHERE EXISTS (SELECT g.x::text FROM g WHERE g.oid = o.id)",
+            EarlyStop::Unproven,
+        ),
+        (
+            "SELECT v FROM o WHERE EXISTS (SELECT g.x + 'abc' FROM g)",
+            EarlyStop::Unproven,
+        ),
     ] {
+        // A locking clause at any level wraps the statement in `LockRows`.
+        let plan = match plan_select(&schema, sql) {
+            Plan::LockRows { input, .. } => *input,
+            plan => plan,
+        };
         let Plan::Filter {
             predicate: Expr::Exists { early_stop, .. },
             ..
-        } = from_source(plan_select(&schema, sql))
+        } = from_source(plan)
         else {
             panic!("{sql}: expected a WHERE EXISTS (…) over the FROM source");
         };
         assert_eq!(early_stop.get(), want, "{sql}");
+    }
+}
+
+// Whether the planner drops an `EXISTS` sub-plan's target list, asserted directly: a
+// row-locking clause's `OF` list and an arithmetic pair outside the numeric family keep it,
+// and 18.7 refuses (`0A000`, `42883`) where pglet evaluates it, so no differential fixture
+// can tell a wrong `Dropped` from the right `Evaluated` there.
+#[test]
+fn an_exists_target_list_is_dropped_only_where_plan_time_decided_it() {
+    let mut schema = Schema::new();
+    for sql in [
+        "CREATE TABLE o (id INT PRIMARY KEY, v INT)",
+        "CREATE TABLE g (id INT, x INT)",
+    ] {
+        let p = plan_select(&schema, sql);
+        crate::executor::execute(&p, &mut schema).unwrap();
+    }
+    for (sql, want) in [
+        (
+            "SELECT v FROM o WHERE EXISTS (SELECT 10 / g.x FROM g)",
+            TargetList::Dropped,
+        ),
+        (
+            "SELECT v FROM o WHERE EXISTS (SELECT 10 / x FROM generate_series(0, 1) AS s(x) \
+             FOR UPDATE)",
+            TargetList::Dropped,
+        ),
+        // An `OF` list keeps the sub-select whole, over a relation or not.
+        (
+            "SELECT v FROM o WHERE EXISTS (SELECT 10 / x FROM generate_series(0, 1) AS s(x) \
+             FOR UPDATE OF s)",
+            TargetList::Evaluated,
+        ),
+        (
+            "SELECT v FROM o WHERE EXISTS (SELECT 10 / g.x FROM g FOR UPDATE OF g)",
+            TargetList::Evaluated,
+        ),
+        // Arithmetic over a pair outside the numeric family.
+        (
+            "SELECT v FROM o WHERE EXISTS (SELECT g.x + 'abc' FROM g)",
+            TargetList::Evaluated,
+        ),
+        (
+            "SELECT v FROM o WHERE EXISTS (SELECT g.x + true FROM g)",
+            TargetList::Evaluated,
+        ),
+    ] {
+        let plan = match plan_select(&schema, sql) {
+            Plan::LockRows { input, .. } => *input,
+            plan => plan,
+        };
+        let Plan::Filter {
+            predicate: Expr::Exists { target_list, .. },
+            ..
+        } = from_source(plan)
+        else {
+            panic!("{sql}: expected a WHERE EXISTS (…) over the FROM source");
+        };
+        assert_eq!(target_list.get(), want, "{sql}");
     }
 }
 
