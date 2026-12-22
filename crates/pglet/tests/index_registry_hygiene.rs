@@ -14,7 +14,7 @@
 //!   footgun — a backend that ever reused a table id would then maintain the
 //!   sibling's index against the new table's rows.
 //! - **Autocommit `ON CONFLICT` + a sibling expression index stays correct.**
-//!   fuz_app's `bootstrap_lock` seed (`BOOTSTRAP_LOCK_SEED`, `auth/auth_ddl.ts`:
+//!   fuz_app's `bootstrap_lock` seed (`auth/migrations/full_auth_schema.sql`:
 //!   `INSERT … SELECT … ON CONFLICT DO NOTHING`) must not evaluate `account`'s
 //!   `LOWER(email)` / `LOWER(username)` expression index against the
 //!   `bootstrap_lock` row (which would fail loud
@@ -78,7 +78,8 @@ fn drop_table_sheds_storage_index_defs() {
     );
 }
 
-/// fuz_app's `bootstrap_lock` seed shape (`auth/auth_ddl.ts`): `account` carries
+/// fuz_app's `bootstrap_lock` seed shape
+/// (`auth/migrations/full_auth_schema.sql`): `account` carries
 /// `LOWER(...)` expression indexes, then a sibling `bootstrap_lock` table's `ON CONFLICT DO
 /// NOTHING` insert runs in autocommit. The sibling's write must not touch
 /// `account`'s indexes.
