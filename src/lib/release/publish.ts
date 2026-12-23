@@ -26,7 +26,7 @@
  * **Gates**, which a dry run runs too, so a dry run validates the release:
  *
  * 1. `npm run check`: clippy, the stripped and wasm-feature builds, fmt, docs,
- *    `gro check` over `src/`, the release-audit firewall
+ *    `gro check` over `src/`, `EDGES.md`'s lint, the release-audit firewall
  * 2. `npm run test:rust` and `npm run test:wasm`: the engine's own suites,
  *    natively and through the wasm binding; neither needs Postgres
  * 3. `npm run test:npm`: builds `pkg-npm` from an emptied directory and runs

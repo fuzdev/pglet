@@ -597,14 +597,14 @@ npm run gates:check               # cargo xtask gates --check (gates:update like
 npm run size:check                # wasm size gate: raw and gzipped bytes, each under the lower of its baseline +2% and
 #                                   its hard cap, 1680 KB raw / 700 KB gzipped (needs wasm-pack, gzip)
 npm run size:update               # ...and record this build as the new baseline
-npm run check                     # clippy -D warnings + stripped + wasm-features + fmt + docs + check:ts + check:benches + release audit
+npm run check                     # clippy -D warnings + stripped + wasm-features + fmt + docs + check:ts + lint:edges + check:benches + release audit
 npm run check:stripped | check:wasm-features | check:ts | check:benches | check:release   # check's own steps, runnable alone
 #                                   (check:ts is `gro check` over src/, tests required; check:benches is tsc
 #                                   over benches/; check:release is cargo xtask check-release)
 npm run fmt                       # cargo fmt (check runs cargo fmt --check)
 npm run check:docs                # rustdoc under -D warnings: links resolve, markup is valid (see below)
 npm run dump -- --data-dir <dir>  # print a portable SQL dump of a persisted database
-npm run lint:edges                # EDGES.md's structural invariants (src/lib/edges_lint.ts's header lists them)
+npm run lint:edges                # EDGES.md's structural invariants, a step of check (src/lib/edges_lint.ts's header lists them)
 npm run size                      # print the release server's size; size:wasm the wasm's, size:gzip the server's gzipped — ungated
 
 npm run test                      # the suites package.json's "test" chains (auto-spawn servers) — not every test:*;

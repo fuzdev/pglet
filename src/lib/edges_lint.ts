@@ -19,8 +19,7 @@
  * closed edge keeps its row and a gap is therefore a defect rather than a
  * closure.
  *
- * Run by `npm run lint:edges`. Not wired into `check` or the gate set: it reads
- * one document, and a contributor runs it when editing that document.
+ * Run by `npm run lint:edges`, a step of `npm run check`.
  *
  * @module
  */

@@ -28,7 +28,7 @@
     "test:power-loss": "bash tools/durability/power_loss_test.sh",
     "fuzz": "npm run fuzz:seed && cargo +nightly fuzz run double_meta_reopen -- -max_total_time=60 -rss_limit_mb=4096",
     "fuzz:seed": "cargo run -q -p pglet --example gen_fuzz_seed -- fuzz/corpus/double_meta_reopen/pristine",
-    "check": "cargo clippy --workspace --all-targets -- -D warnings && npm run check:stripped && npm run check:wasm-features && cargo fmt --check && npm run check:docs && npm run check:ts && npm run check:benches && npm run check:release",
+    "check": "cargo clippy --workspace --all-targets -- -D warnings && npm run check:stripped && npm run check:wasm-features && cargo fmt --check && npm run check:docs && npm run check:ts && npm run lint:edges && npm run check:benches && npm run check:release",
     "check:ts": "gro check -- gro test --fail_without_tests",
     "check:benches": "tsc -p benches/tsconfig.json",
     "check:stripped": "cargo check --workspace --all-targets --no-default-features",

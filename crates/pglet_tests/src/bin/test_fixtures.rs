@@ -59,6 +59,24 @@ fn expected_path(sql_path: &Path) -> PathBuf {
     sql_path.with_extension("expected.json")
 }
 
+/// Parse the recorded answer `read` from a fixture's `.expected.json`.
+///
+/// The error is the failure line for a missing, unreadable or unparsable answer: it
+/// names the fixture and the command that records it.
+fn parse_recorded(name: &str, read: std::io::Result<String>) -> Result<Expected, String> {
+    let why = match read {
+        Ok(content) => match serde_json::from_str(&content) {
+            Ok(expected) => return Ok(expected),
+            Err(e) => format!(".expected.json doesn't parse: {e}"),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "missing .expected.json".to_string(),
+        Err(e) => format!(".expected.json can't be read: {e}"),
+    };
+    Err(format!(
+        "{name}: {why} (record it: npm run test:fixtures:update -- {name})"
+    ))
+}
+
 /// Reset the Postgres `public` schema so fixtures start from a clean slate.
 ///
 /// The harness isolates each fixture in a rolled-back transaction, so fixtures
@@ -265,19 +283,14 @@ async fn run_test_mode(
             }
         };
 
-        // Read expected
-        let exp_path = expected_path(fixture_path);
-        let Ok(expected_content) = fs::read_to_string(&exp_path) else {
-            println!("\x1b[33m?\x1b[0m {name}: missing .expected.json (run --update)");
-            skipped += 1;
-            continue;
-        };
-
-        let expected: Expected = match serde_json::from_str(&expected_content) {
+        // A fixture with no usable recorded answer fails: as a skip, one nobody
+        // recorded would pass.
+        let recorded = fs::read_to_string(expected_path(fixture_path));
+        let expected = match parse_recorded(&name, recorded) {
             Ok(e) => e,
             Err(e) => {
-                println!("\x1b[33m?\x1b[0m {name}: expected parse error: {e}");
-                skipped += 1;
+                println!("\x1b[31m✗\x1b[0m {e}");
+                failed += 1;
                 continue;
             }
         };
@@ -1035,8 +1048,9 @@ async fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{DeclaredTypeCoverage, has_extended_leg, has_text_leg};
+    use super::{DeclaredTypeCoverage, has_extended_leg, has_text_leg, parse_recorded};
     use pglet_tests::{DeclaredTypes, ParsedFixture, parse_fixture};
+    use std::io;
 
     /// A fixture carrying `directives` above a plain `SELECT` `@test`.
     fn fixture(directives: &str) -> ParsedFixture {
@@ -1045,6 +1059,32 @@ mod tests {
             "eligibility.sql",
         )
         .expect("the test fixtures here are well-formed")
+    }
+
+    /// A fixture without a usable recorded answer is an error naming the fixture and
+    /// the command that records it, whichever way the answer is unusable.
+    #[test]
+    fn an_unusable_recorded_answer_names_the_fixture_and_the_fix() {
+        let recorded = parse_recorded("select/a.sql", Ok(r#"{"rows":[],"rowCount":0}"#.into()));
+        assert!(recorded.is_ok());
+
+        for (read, why) in [
+            (
+                Err(io::ErrorKind::NotFound.into()),
+                "missing .expected.json",
+            ),
+            (Err(io::ErrorKind::InvalidData.into()), "can't be read"),
+            (Ok(String::new()), "doesn't parse"),
+            (Ok(r#"{"rows":[]}"#.into()), "doesn't parse"),
+        ] {
+            let e = parse_recorded("select/a.sql", read).expect_err("no usable answer");
+            assert!(e.starts_with("select/a.sql: "), "{e}");
+            assert!(e.contains(why), "{e}");
+            assert!(
+                e.ends_with("(record it: npm run test:fixtures:update -- select/a.sql)"),
+                "{e}"
+            );
+        }
     }
 
     /// The two legs read *different walkers*, so they must not share one corpus: a

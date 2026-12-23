@@ -104,7 +104,8 @@ as `npm run <name> -- <flags>`.
   of the engine is private items; `private_intra_doc_links` is allowed by choice, since
   those links resolve in that build), `gro check` over the TypeScript tools in `src/`
   (`check:ts`: their typecheck, their vitest suites, which must find a test, and their
-  format), `tsc` over the benches (`check:benches`), and the release audit. Needs no Postgres and runs anywhere, after `npm ci`.
+  format), `EDGES.md`'s structural lint (`lint:edges`), `tsc` over the benches
+  (`check:benches`), and the release audit. Needs no Postgres and runs anywhere, after `npm ci`.
   The narrower `cargo clippy --workspace` you are likelier to type covers neither tests
   nor benches and fails on nothing, so it passes locally where `check` does not.
 - `cargo xtask gates` — the full gate set, in a fixed order. Run it

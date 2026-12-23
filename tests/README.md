@@ -179,6 +179,10 @@ a directive line through the same predicate, so a line is a directive line there
 when it is one here, and fails a fixture whose directive line names none of its
 directives.
 
+A fixture whose `.expected.json` is missing or doesn't parse is **failed** too, so a new
+one is red until its answer is recorded. The failure names the fixture and the command
+that records it: `npm run test:fixtures:update -- <fixture>`.
+
 **Known parser limits.** The line scan has no quote awareness, so a `-- @foo` line
 inside a string literal or a `$$ … $$` block is falsely rejected (no fixture hits this
 today; the workaround is to reword or split the literal). Directive detection is also
