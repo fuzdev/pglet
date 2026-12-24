@@ -10849,10 +10849,11 @@ inside a table.
     enum `e`, bound `'7'`, is `42804` on 18.6 and was `22P02 invalid input value for
     enum`; it answers now, the row whose `e` is NULL holding `7` in the enum's column.
   - **An unknown operand of arithmetic: a `$N` is typed now, an untyped `NULL` is typed
-    by no reader.** 18.6 converts a `$N` or an untyped `NULL` under `+ - * /` to its
-    sibling operand's type. A `$N` there is typed so here too, since row 341's repair: it
-    is described and bound at that type, and the computed reach reads the operator as
-    `T op T`, so `COALESCE(price * $1, 0)` over a `numeric` `price` bound `0.9` is `1700`
+    by no reader.** 18.6 gives a `$N` or an untyped `NULL` under `+ - * /` the type
+    its resolution of `unknown op T` picks (`unknown_operand_type`), which beside a number
+    is the number's own. A `$N` there is typed so here too, since row 341's repair: it is
+    described and bound at that type, and beside a number the computed reach reads the
+    operator at it, so `COALESCE(price * $1, 0)` over a `numeric` `price` bound `0.9` is `1700`
     `17.991` as on 18.6, where it was `23` `18` through the npm package and `42804` over
     the wire, and `COALESCE(price * $1, price)` is a `numeric` again
     (`undetermined_param::a_fold_over_an_unknown_operand_declares_the_type_its_values_have`,
@@ -13159,8 +13160,8 @@ inside a table.
   release the differential corpus is asserted against, which names the **dialect target**
   and not feature completeness. `SHOW` also answers the other seven parameters the startup
   block asserts, which it used to answer `42704` while the same connection reported them.
-  The residual is `SHOW server_version`'s exact string: 18.6 appends a packaging suffix
-  (`18.6 (Debian 18.6-1.pgdg13+2)`) that pglet does not, which is why that one parameter
+  The residual is `SHOW server_version`'s exact string: 18.7 appends a packaging suffix
+  (`18.7 (Debian …)`) that pglet does not, which is why that one parameter
   is pinned by a unit test rather than by a differential fixture.
 
   The startup **list** was wrong too, and the comment justifying it stated the oracle
@@ -18901,7 +18902,7 @@ inside a table.
   surface — `pg_typeof` and `format_type` are `0A000` (`to_regclass` answers now, row 85),
   while `version()`,
   `current_user` and `current_setting` **answer** (measured on the native server:
-  `PostgreSQL 18.6 (pglet) on x86_64-linux, 64-bit` and `18.6`) — most jsonb/array
+  `PostgreSQL 18.7 (pglet) on x86_64-linux, 64-bit` and `18.7`) — most jsonb/array
   helper functions (`array_append`, `array_prepend` and `array_length` among those measured
   `0A000`), datetime constructors (`make_*`/`age`/`OVERLAPS`), `to_char` on
   non-timestamp types,
