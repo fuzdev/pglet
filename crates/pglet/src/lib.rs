@@ -5,10 +5,9 @@
 //! parse → plan → execute pipeline directly. There are no locks, no async, and no
 //! sockets here — a server (or any multi-connection host) layers its own
 //! concurrency, per-socket session state, and wire encoding on top, delegating
-//! engine assembly, statement execution **and the transaction block** to this
-//! crate. The block is a value type rather than a `Database` method precisely so
-//! the native server, which never holds a `Database`, drives the same one; see
-//! [`TransactionSession`].
+//! engine assembly **and the transaction block** to this crate. The block is a
+//! value type rather than a `Database` method precisely so the native server,
+//! which never holds a `Database`, drives the same one; see [`TransactionSession`].
 //!
 //! # Constructors
 //!

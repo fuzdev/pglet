@@ -5959,8 +5959,8 @@ mod postcard_layout {
     /// update the `UnaryPlus` expectation below to the new final index. Do **not**
     /// just edit the numbers to match: every pre-existing database on disk carries
     /// the old tags, and pglet has no `Expr`-level migration — a store written before
-    /// the shift would silently misdecode. (The store magic in `catalog::schema` is
-    /// the escape hatch: bumping it makes old stores fail loud on reopen instead.)
+    /// the shift would silently misdecode. (The store magic, `META_MAGIC` in
+    /// `pglet_storage`'s `btree/double_meta.rs`, is the escape hatch: bumping it makes old stores fail loud on reopen instead.)
     ///
     /// [`crate::types::TypeOid`] deliberately does *not* work this way — it keys its
     /// encoding on the numeric OID precisely so it can be reordered freely; see

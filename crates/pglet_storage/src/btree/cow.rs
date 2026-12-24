@@ -2002,10 +2002,10 @@ impl CowBtree {
         splits
     }
 
-    /// CoW insert into leaf, writing pages to storage and collecting them.
+    /// CoW insert into leaf, over the batch's working set.
     ///
-    /// Pages are written to storage immediately so subsequent batch operations can find them.
-    /// They're also collected for WAL writing.
+    /// The pages go into `ws`, where the batch's later operations find them, and
+    /// `apply_batch` stores them once at its end.
     ///
     /// Returns `(new_leaf_id, split_info)`. The leaf is dirtied in `ws`: mutated
     /// in place if it was already created in this batch, otherwise copied once.

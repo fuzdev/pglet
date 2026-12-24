@@ -285,10 +285,13 @@ also what describes it. `COALESCE($1, f + 0)` is `double precision` and its para
 `double precision` one. Before, the set was left as written, the parameter was described
 with no type, and its text was sent under the other branch's declaration.
 
-An unknown **operand** of `+ - * / % ^` is different. 18.6 converts it to its sibling
-operand's type. A `$N` there is typed so too: the parameter inference gives it the type
+An unknown **operand** of `+ - * / % ^` is different. 18.6 gives it the type its
+resolution of `unknown op T` picks (`planner/expr.rs`'s `unknown_operand_type`). Beside a
+number that is the number's own type, with two exceptions: `^` beside an integer or a
+`real` takes `double precision`, and `%` beside a `real` or a `double precision` has no
+operator (`42883`). A `$N` there is typed so too: the parameter inference gives it the type
 18.6 resolves (`EDGES.md` row 341), it is bound at that type, and the computed reach reads
-the operator over a typed sibling as `T op T` (`COALESCE(price * $1, 0)` over a `numeric`
+the operator over a typed sibling at that type (`COALESCE(price * $1, 0)` over a `numeric`
 `price` is `numeric`). An untyped `NULL` is converted by nothing, so the operator over one
 is untyped and `avg(i + NULL)` is an `avg` over no certain integer. A `$N` used more than once is unknown at each use, where 18.6
 fixes its type at the first (`EDGES.md` row 54).

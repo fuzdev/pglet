@@ -1,9 +1,10 @@
 //! `cargo xtask measure` — the quiet-box measurement set behind the README's figures.
 //!
 //! The counterpart to [`crate::gates`], and the split is the point: the gate set
-//! answers *is the engine correct* and runs anywhere, while this answers *what
-//! are the numbers* and is only meaningful on an otherwise-idle machine with a
-//! live Postgres and a fuz_app checkout (`PGLET_FUZ_APP_DIR`, default `../fuz_app`).
+//! answers *is the engine correct* and needs a live Postgres, while this answers *what
+//! are the numbers* and is only meaningful on an otherwise-idle machine with one. Its
+//! exit-proof step also needs a fuz_app checkout (`PGLET_FUZ_APP_DIR`, default
+//! `../fuz_app`).
 //! They share their plumbing ([`crate::runner`]) and nothing else.
 //!
 //! Its Postgres address is `127.0.0.1:5432` as the `postgres` superuser, written

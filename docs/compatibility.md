@@ -586,8 +586,8 @@ list or a set operation whose defining expression is itself certain; a `JOIN …
 column merged from columns of the same type; a literal, a cast, a scalar subquery whose
 own column is certain, a `date` minus a `date`, and the numeric-category arithmetic and
 folds the coercion pass types over those. A `$N` or an untyped `NULL` branch of a fold
-takes the fold's type (as an operand of arithmetic a `$N` takes its sibling's type, and an
-untyped `NULL` leaves the operator untyped)
+takes the fold's type (as an operand of arithmetic a `$N` takes the type 18.6 resolves for
+it beside its sibling, and an untyped `NULL` leaves the operator untyped)
 ([coercion.md](coercion.md) § A computed branch is typed where its type is certain). The
 pass decides this once and records it on the aggregate, and everything that reads the
 result type reads that record, so both protocols' descriptors and the accumulator agree on
@@ -2973,11 +2973,12 @@ both arguments.
   coerces the `unknown` (row 74).
 - A `name` operand next to an **enum** column is refused as 18.6 refuses it, with the
   identity reaching the branch, comparison and common-type checks alike (row 114, closed).
-- `version()`'s banner is `PostgreSQL 18.6 (pglet) on <target>, 64-bit`. The release
+- `version()`'s banner is `PostgreSQL 18.7 (pglet) on <target>, 64-bit`. The release
   agrees with `SHOW server_version` by construction, and the rest is deliberately not
-  18.6's build string. `current_setting('server_version')` is `18.6` against 18.6's
-  `18.6 (Debian …)`, and `current_setting('TimeZone')` is a fixed `UTC` that no accepted
-  `SET` changes (row 69).
+  Postgres's build string. `current_setting('server_version')` is `18.7`, with no
+  packaging suffix where a packaged Postgres adds one (`18.7 (Debian …)`), and
+  `current_setting('TimeZone')` is a fixed `UTC` that no accepted `SET` changes (row
+  69).
 
 **Not modeled:** `pg_typeof` (its declared type is `regtype`, which *does* have a special
 shape: binary is a 4-byte OID and text a type name. Its **value** is a static type OID,

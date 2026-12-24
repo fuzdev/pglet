@@ -3,8 +3,8 @@
 > The storage engine's **design reference**. pglet stores data in a copy-on-write
 > B+tree, with one writer at a time and lock-free MVCC snapshot reads.
 > Persistence is a single file with two in-band meta slots, written in turn.
-> There's **no WAL**. The durable on-disk layout and the commit/recovery sequence
-> are specified in `crates/pglet_storage/src/btree/CLAUDE.md`.
+> There's **no WAL**. The durable on-disk layout and the commit sequence are specified
+> in `crates/pglet_storage/src/btree/CLAUDE.md`, and recovery in § Crash Recovery.
 
 **Goal:** Scalable storage with single-writer concurrency (like SQLite).
 
@@ -308,9 +308,9 @@ and each page, record for the next (§ Crash Recovery).
 
 **OPFS** (the wasm crate's opt-in `opfs` feature; the npm package's build has no durable
 store) uses the same single-file layout over one `createSyncAccessHandle()`. The on-disk
-format and commit/recovery sequence are specified in
-`crates/pglet_storage/src/btree/CLAUDE.md` (`double_meta.rs`). Native and browser share
-one `DoubleMetaStore` core over a `BlockIo` shim.
+format and the commit sequence are specified in
+`crates/pglet_storage/src/btree/CLAUDE.md` (`double_meta.rs`), and recovery in § Crash
+Recovery. Native and browser share one `DoubleMetaStore` core over a `BlockIo` shim.
 
 ### Key Encoding
 
@@ -347,10 +347,11 @@ Transaction buffer → COMMIT: acquire write_lock →
 At the design level: writes are buffered, applied in a **single CoW pass** under the
 write lock, and made durable by **two fsyncs**, first the new pages and then the alternate
 meta slot. The second fsync is the commit point, and it comes **before** the active-slot
-flip. The exact steps (page allocation, the copy-modify-write path to the root, the
-free-list chain persist, the slot flip, old-root registration for vacuum) are in the
-**canonical implementation reference**, `crates/pglet_storage/src/btree/CLAUDE.md` §
-Single-file durable layout, and aren't repeated here.
+flip. The exact steps of the durable half (the free-list chain persist, the slot write
+and flip) are in the **canonical implementation reference**,
+`crates/pglet_storage/src/btree/CLAUDE.md` § Single-file durable layout, and those of the
+tree's half (the copy-modify-write path to the root, old-page registration for vacuum) in
+`btree/cow.rs`'s module doc. They aren't repeated here.
 
 ### Write Amplification Analysis
 
@@ -409,7 +410,7 @@ captured root keeps pointing at a complete, immutable tree. The reader holds no 
 sees a stable snapshot for its whole scan. Active snapshots are ref-counted by version
 (`active_snapshots` in `cow.rs`) so vacuum knows which old roots are still reachable. The
 refcount is atomic counts under a shared read lock, so concurrent readers register
-without serializing (see the implementation reference).
+without serializing (`CowBtree`'s docs in `cow.rs`).
 
 ### Snapshot Isolation
 
@@ -576,8 +577,8 @@ published earlier and not yet saved stays published, and the next save makes it 
   (accepted before the failure, or while a reopen fails) is `FATAL 57P03` (`EDGES.md`
   row 208).
 
-The on-disk format and the slot-alternation/torn-write tests are in
-`crates/pglet_storage/src/btree/CLAUDE.md` (`double_meta.rs`).
+The on-disk format is in `crates/pglet_storage/src/btree/CLAUDE.md`, and the
+slot-alternation and torn-write tests are in `double_meta.rs` beside it.
 
 ## Connection Lifecycle
 
@@ -1134,8 +1135,8 @@ savepoint copy below, whose B+tree column is also the wasm build's backend.
 - **Read scaling is hardware-bound, not lock-bound.** Both read-path locks are off
   the hot path: the page cache is sharded (`ShardedPageCache`) and the snapshot
   refcount (`active_snapshots`) is atomic counts under a shared read lock. The
-  mechanism and its vacuum-safety invariant are in the implementation reference
-  (`crates/pglet_storage/src/btree/CLAUDE.md`). Concurrent-read throughput
+  mechanism and its vacuum-safety invariant are in `CowBtree`'s docs
+  (`crates/pglet_storage/src/btree/cow.rs`). Concurrent-read throughput
   (`npm run bench:reads`) rises with thread count and peaks near the physical core
   count, then flattens on CPU/memory bandwidth, not on the cache.
 - **Scans materialize fully.** `collect_range` returns the whole result as a `Vec`

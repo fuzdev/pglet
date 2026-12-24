@@ -9,9 +9,9 @@
 //! ```
 //!
 //! `gates` and `measure` are the two task runners and they share their plumbing
-//! ([`runner`]) and nothing else: gates answers *is the engine correct* and runs
-//! anywhere, measure answers *what are the numbers* and needs an idle box, a live
-//! Postgres and `../fuz_app`. See [`measure`].
+//! ([`runner`]) and nothing else: gates answers *is the engine correct* and needs
+//! a live Postgres, measure answers *what are the numbers* and needs an idle box as well,
+//! and `../fuz_app` for its exit-proof step. See [`measure`].
 //!
 //! `gates` is the gate-set runner: it holds an exclusive lock so two runs cannot
 //! corrupt each other's results, reports every task's exit status (a killed run's

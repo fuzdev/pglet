@@ -26,8 +26,9 @@
 ///
 /// Every key encodes to a leading **discriminant byte** followed by a
 /// kind-specific big-endian body. Big-endian fields make byte-wise comparison
-/// match numeric ordering, and the discriminant keeps the two kinds disjoint
-/// (all data keys sort before all index keys) so they never collide:
+/// match numeric ordering, and the discriminant keeps the three kinds
+/// disjoint (all data keys sort before all index keys, and those before all system
+/// keys) so they never collide:
 ///
 /// ```text
 /// Data row  (discriminant 0x00):

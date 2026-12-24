@@ -631,9 +631,8 @@ impl SessionSettings {
     /// **This list is the one home for it**, and every other site points here rather
     /// than restating a count. It has already gone stale once: it said *two* while a
     /// third route — COPY — was writing rows against another session's identity, and
-    /// four comments carried the wrong number together, which is exactly the class
-    /// `CLAUDE.md` states as *the reader enumeration is what has gone stale; re-run
-    /// it, don't inherit it*. Re-derive it as "every route that reaches a statement
+    /// four comments carried the wrong number together. So re-run the enumeration
+    /// rather than inheriting it: re-derive it as "every route that reaches a statement
     /// **without** passing through one of the sites above it", not by decrementing.
     ///
     /// 1. [`execute_session_command`] — the native server's simple-query loop, and the

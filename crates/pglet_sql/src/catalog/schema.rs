@@ -427,9 +427,9 @@ const SYSTEM_COLUMN_NAMES: [&str; 6] = ["ctid", "xmin", "cmin", "xmax", "cmax", 
 /// Whether `name` is one of the [`SYSTEM_COLUMN_NAMES`] a relation's heap owns.
 ///
 /// The one predicate behind [`CatalogError::SystemColumnName`](pglet_core::CatalogError::SystemColumnName),
-/// read where a statement adds a name to a relation's column list — `CREATE TABLE` and
-/// `ALTER TABLE … ADD COLUMN`, which is what `Plan`'s variants come to. `name` is
-/// compared as given: the fold happens once, in the lexer.
+/// read where a statement adds a name to a relation's column list: `CREATE TABLE`,
+/// `ALTER TABLE … ADD COLUMN` and `ALTER TABLE … RENAME COLUMN`, which is what `Plan`'s
+/// variants come to. `name` is compared as given: the fold happens once, in the lexer.
 #[must_use]
 pub fn is_system_column_name(name: &str) -> bool {
     SYSTEM_COLUMN_NAMES.contains(&name)

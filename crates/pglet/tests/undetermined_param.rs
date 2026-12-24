@@ -230,8 +230,8 @@ fn declared_and_values(
 }
 
 /// Every value an operator over an **unknown operand** hands a fold is of the type the
-/// fold declares. An untyped `$N` beside a typed operand now takes that operand's type, as
-/// on 18.7, but an untyped `NULL` is still read as no type, so nothing converts it to its
+/// fold declares. An untyped `$N` beside a typed operand takes the type 18.7 resolves
+/// for it there, but an untyped `NULL` is still read as no type, so nothing converts it to its
 /// sibling operand's type, and the operator returns what the operand makes it. Read
 /// at the sibling's type, such a branch matched its fold's target and was left uncast —
 /// a `double precision` under a `numeric` declaration, an `int8` under an `integer`, a
