@@ -540,7 +540,8 @@ statement over an empty table is refused too, except where an item says otherwis
   the table itself (`DELETE FROM t WHERE t.id = 1`); `UPDATE t AS x SET …` and `DELETE FROM ONLY t` work.
 - **`VALUES (1), (2)` as a statement of its own** — `0A000`. `SELECT * FROM (VALUES (1), (2)) AS v(x)` works.
 - **`FETCH FIRST n ROWS ONLY`** — `42601`. `LIMIT` works.
-- **`COLLATE`** — `42601`. Text already compares byte by byte, as `COLLATE "C"` does (*Known differences*, above).
+- **`COLLATE` with any collation but `"C"`, `"POSIX"`, `ucs_basic` and `"default"`** — `42704`. Text compares byte by
+  byte under each of the four, as it does without a `COLLATE` (*Known differences*, above).
 - **Regular expressions** — `~` and `!~` take only a pattern of `^` followed by literal characters
   (`s ~ '^ab'`); any other pattern is `0A000`, raised when a row is compared. `~*` and `!~*` are `42883`,
   `SIMILAR TO` is `42601`, `regexp_replace` and `regexp_matches` are `0A000`. `LIKE` and `ILIKE` work.

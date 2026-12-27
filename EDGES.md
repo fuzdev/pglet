@@ -14467,7 +14467,8 @@ inside a table.
     branch. `transformAExprDistinct` and `BETWEEN` reach the first of those here;
     `make_row_comparison_op`'s **multi**-column route reaches none, a row constructor being
     `42601` in this parser and an `IN (SELECT a, b)` its own `0A000` against 18.6's
-    `42601 subquery has too many columns` — both loud, neither this row's.
+    `42601 subquery has too many columns` — the first always loud, the second loud once an
+    outer row reaches it and silent where none does, neither this row's.
 
     What each was: `m > ANY(ARRAY[y])` answered three rows against
     `42883 operator does not exist: mood > m3`, `m > ANY(ARRAY[s])` / `m > ALL(ARRAY[s])`

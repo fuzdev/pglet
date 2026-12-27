@@ -18,60 +18,33 @@ noise. Gzipped is the over-the-wire / download cost that matters for the embedde
 use, measured as `gzip -c` writes it (the measurement every recorded gzip figure here
 uses), and it moves a few bytes across clean builds of one tree, which the +2% absorbs.
 Either ceiling exceeded fails the gate, so a cut is judged by whichever cap binds. **The
-caps are 1680 KB raw and 700 KB gzipped**, each moved only by an explicit decision;
-`size:check` runs second in `cargo xtask gates`, so any full gate run enforces them —
-still worth running deliberately after size-growing work if you are not running the set. The native binary
-is the secondary target, reported only. The per-component breakdown below is estimated
-from dependency sizes — cargo-bloat doesn't support the wasm target, so a precise
-breakdown would have to be hand-rolled.
+caps are 1680 KB raw and 700 KB gzipped**, each moved only by an explicit decision, for
+features consumers need; `size:check` runs in `cargo xtask gates`, so any full gate run
+enforces them. The native binary is the secondary target, reported only.
 
-### Growth paid for by cuts, under the same 1680 KB cap
+### Free cuts come before a higher cap
 
-The SQL that followed the cap's move to 1680 KB took the wasm past it, and three cuts paid
-for it instead of a higher cap. Measured raw wasm bytes each feature added, in landing
-order, from a 1 703 999 B build, as each was first written: `to_jsonb` with whole-row
-references and the `jsonb_build_object` rendering +7 174, `make_interval` and named
-arguments +5 158, `jsonb || jsonb` +1 586, `decode` +1 428, the whole-row cast to `text`
-+3 122, a write after a data-modifying `WITH` +2 680, the `LATERAL` set-operation refusal
-+335 — 1 728 993 B (1688.5 KB) with their reviews' fixes. The cuts, measured from that
-build: no `{plan:?}` in the executor's unsupported-plan-node error, the one release use of
-`Plan`'s derived `Debug`, which kept `Debug` for every planner type alive (about −23 KB);
-`IndexDef.keying` behind an `Arc`, whose derived `Clone` had kept a second copy of the
-`Plan` and `Expr` clone code in `pglet_storage` and deep-cloned it on every
-in-transaction index lookup (about −13 KB); and one shared `[usize]` permutation sort for
-the cold catalog lists, each of which instantiated a sort of its own (about −11 KB). The
-recorded build is 1 684 023 B (1644.5 KB). The lesson the first carries: a `Debug` on a
-release path over a planner type costs about 22 KB.
+A cut that costs no speed is taken before a cap is moved. The cuts that paid for features,
+and what keeps each:
+
+- **No planner type's `Debug` on a release path.** One `{plan:?}` in an error message kept
+  the derived `Debug` alive for every type `Plan` reaches: about 23 KB.
+- **`IndexDef.keying` is behind an `Arc`.** Its derived `Clone` had kept a second copy of the
+  `Plan` and `Expr` clone code in `pglet_storage`, and deep-cloned it on every
+  in-transaction index lookup: about 13 KB.
+- **Cold sorts share one permutation sort** (`executor::helpers::sorted_positions`), since
+  each sort instantiation is a copy of its own: about 11 KB over three lists.
 
 ### One expression evaluator, before the next feature
 
-The run-once and probe work, with its reviews' fixes, took the wasm to 1 714 281 B
-(1674.1 KB), 6 KB under the cap. Two cuts went in before the next feature, from that
-build: `eval_expr_full` evaluates through one `&dyn ColumnResolver` (`as_dyn`), so the
+`eval_expr_full` evaluates through one `&dyn ColumnResolver` (`as_dyn`), so the
 expression evaluator is instantiated once rather than once per resolver type
-(`JoinColumnMap`, `SimpleColumns`) (about −18.2 KB, 18 598 B, alone); and a hashed `IN` set's
-`text` and `bytea` values are a sorted list of positions into the set, not a second hash
-set of copies (about −0.6 KB alone). Together −19 178 B, to the recorded 1 695 103 B
-(1655.4 KB). From this baseline the 1680 KB cap binds, about 24.6 KB above it. The first
-costs a virtual call per column read where the evaluator was specialized per resolver.
-The gzipped wasm moved about −0.6 KB: the copies the cut removed compressed against each
-other, so the cut is the gate's raw bytes more than the download.
-
-### The cap moved from 1650 KB to 1680 KB
-
-Moved for the spine test-database features, the SQL the Rust spine's and its consumers'
-test suites send a `pglet_server` (`LATERAL (SELECT …)`, `NOWAIT`, `SKIP LOCKED`, `ALTER
-TABLE … RENAME TO` and `RENAME COLUMN`, `CHECK … NOT VALID` with `VALIDATE CONSTRAINT`,
-and the no-`FROM` aggregate), which the wasm build carries too, since one core serves
-both. Measured raw wasm bytes each added, in landing order, from 1 677 233 B:
-`LATERAL` +7 559, `NOWAIT` +1 913, `SKIP LOCKED` +379, `RENAME TO` +7 188, `RENAME
-COLUMN` +3 738, `NOT VALID` +4 302, the no-`FROM` aggregate and `::regclass` over a
-sequence +1 687 — +26 766 B in all, to 1 703 999 B (1664.1 KB), past the old cap. 1680 KB
-keeps a round figure about 16 KB above that build; the baseline +2% guard binds first
-while the baseline sits below 1647 KB, as the recorded 1645.3 KB does (a ceiling of
-1678.2 KB, about 14 KB above that build); the cap binds from a baseline of 1647 KB up.
-Not taken: putting the renames and `NOT VALID` behind a feature left out of the wasm build (about 15 KB back, at the cost of a
-build profile the test suites' wasm leg would not match).
+(`JoinColumnMap`, `SimpleColumns`): 18 598 B of raw wasm, at the cost of a virtual call per
+column read. The gzipped wasm moved about −0.6 KB, because the copies the cut removed
+compressed against each other, so the cut is the gate's raw bytes more than the download.
+It could also cost stack margin, and none was measured: the smallest `--stack-size` at which
+the wasm still reaches the statement-depth limit (`pglet_sql::depth`) and refuses `54001`
+measured the same before and after it, at 1 KiB resolution.
 
 ### Dependency footprint
 
@@ -102,11 +75,7 @@ custom allocator (`wee_alloc` is unmaintained and leaks).
 Measured and not pulled, each under 4 KB: dropping `console_error_panic_hook` from default
 features (−2.2 KB; it costs the browser panic message, and the stripped profile re-adds the
 feature deliberately) and `wasm-opt --converge` (−1.1 KB raw / −3.0 KB gzip at +23 s per
-wasm build). `&dyn ColumnResolver` for the eval walk, once turned down because it lowered
-the longest `SELECT 1+1+…` chain the wasm answered, is now taken (§ One expression
-evaluator): under the statement-depth limit (`pglet_sql::depth`) its cost is stack margin,
-and the smallest `--stack-size` at which the wasm still reaches the limit and refuses
-`54001` measured the same before and after it, at 1 KiB resolution.
+wasm build).
 
 Pulled: `Plan`'s postcard **`Deserialize`** is a hand-written impl that always fails.
 `Expr`'s boxed-subquery variants require the trait, but no accepted DDL stores a subquery,
@@ -114,18 +83,15 @@ and `Plan::deserialize` was the artifact's second-largest function when measured
 (−2.55 %). The `Serialize` half stays live for `planner::coercion`'s `structural_identity`,
 which encodes a target-list entry as Postgres's `equal()` and must accept a plan-bearing one.
 
-**The toolchain-and-flags pass** — historical: each row is the `wasm-pack` build of the row
-above's tree with that row's change added, from a base of 1 687 657 B raw / 657 977 B gzip
-under Rust 1.94.1, each gzip figure good to within a few bytes across clean builds. The
-levers it took stand; the figures describe that pass's tree, not today's.
+Also pulled, each measured in raw bytes on the build it was added to:
 
-| Lever | Raw | Gzip |
-|---|---|---|
-| Rust 1.98.0 pinned (`rust-toolchain.toml`), from 1.94.1 | −120 135 B | −30 789 B |
-| date/timestamp text by hand, not `time`'s `format_description!` | −9 514 B | −4 017 B |
-| the wasm `Pglet` class removed; `StorageBackend::Memory` compiled out of the wasm (`pglet`'s `memory_storage` feature) | −32 639 B | −11 669 B |
-| `wasm-opt --low-memory-unused` (the layout argument: `crates/pglet_wasm/Cargo.toml`) | −10 588 B | −4 674 B |
-| **result** | **1 514 781 B** | **606 828 B** |
+- the pinned toolchain (`rust-toolchain.toml`) is itself a size lever: Rust 1.94.1 to 1.98.0
+  took 120 135 B off, so moving the pin moves the gate
+- date and timestamp text written by hand, not by `time`'s `format_description!`: −9 514 B
+- `StorageBackend::Memory` compiled out of the wasm (`pglet`'s `memory_storage` feature),
+  with the wasm class over it removed: −32 639 B
+- `wasm-opt --low-memory-unused` (the layout argument: `crates/pglet_wasm/Cargo.toml`):
+  −10 588 B
 
 ## Startup (measured)
 
@@ -138,11 +104,7 @@ whose three more MiB of initial memory measured side by side on one box at +0.17
 instantiate and +0.16 ms to a full cold load. Head-to-head (`bench:wasm-compare`, pglet vs pglite vs sqlite-wasm in-memory
 across Node and Bun, each engine's fresh module load through its first query — for pglet, its npm package's), pglet's cold init
 is ~9–12 ms against pglite's ~1.1–1.2 s (`benches/wasm_compare_results.json`). The
-harness is plain Node scripts over `fuz_util`'s statistics (`benches/`; reproduced in
-`benches/lib/bench_stats.ts` where it cannot be imported), not `xtask`; the Rust
-`pglet_bench` crate adds the query microbench (point lookup / scan / aggregate)
-alongside the rest of its scenario set (commit / reads / attribute / gin / parse /
-memory — enumerated in `benches/README.md`).
+harness is `benches/README.md`.
 
 ### Where the suite's time goes (measured)
 
@@ -194,11 +156,10 @@ Hitting a cut feature should produce a clear error, not silent wrong behavior.
 
 ## Modularity — opt-in layers, not a plugin platform
 
-The size budget is gated on the **minimal** build, and heavier features are meant to
-land as opt-in, **compile-time-additive** layers the minimal/WASM build never pays
-for: a Cargo feature compiled out costs zero bytes and zero indirection (it's
-monomorphized, not dynamically dispatched). The working precedents, each by its own
-mechanism:
+Heavier features are meant to land as opt-in, **compile-time-additive** layers the
+minimal/WASM build never pays for: a Cargo feature compiled out costs zero bytes and zero
+indirection (it's monomorphized, not dynamically dispatched). The working precedents, each
+by its own mechanism:
 
 - **`file_store`** (the std::fs `FileBlockIo`) is out of the wasm build because the
   workspace table pins `pglet` and `pglet_storage` `default-features = false` and only the
@@ -220,14 +181,9 @@ mechanism:
   measured −84 166 B raw / −48 556 B gzip on the build it was cut from.
 
 What the acceleration drop removes is query index selection plus the
-`IndexScan`/`IndexRangeScan`/`GinScan` read paths. An index is *intended* to change only a
-query's speed, never its result — index objects stay built, maintained and introspectable,
-PK/UNIQUE/FK enforcement is an independent probe, and a probe value substitutes only when
-exactly equivalent. That equivalence is a property the accelerated read paths must uphold,
-checked against a stripped build: a `@profile-lock` fixture subset on every
-`test`, a stripped compile in `check`, and the full suite stripped by hand. Its measured
-exceptions, the byte pair, the invocations and what the lock does and does not detect are
-`docs/indexes.md` § Build profiles. The cost of the acceleration paths, as
+`IndexScan`/`IndexRangeScan`/`GinScan` read paths; index objects and PK/UNIQUE/FK
+enforcement stay. The property the two builds must share, its measured exceptions and how it
+is checked are `docs/indexes.md` § Build profiles. The cost of the acceleration paths, as
 `benches/index_accel_results.json` recorded it (on a 1 514 781 B wasm): **~2.4% of
 the wasm**, and ~3.0% of the native server (a one-off measurement), startup and runtime
 memory flat. It is a **size** lever, **not** a test-speed one — acceleration measured
@@ -243,12 +199,12 @@ LTO/dead-code-elimination), which is the opposite axis from a compile-time featu
 A gate is only worth having if gating off removes the code — a feature gated off but
 still *linked* is worse than none.
 
-How the minimal build is kept small: the size gate
-tracks the minimal profile (each layer asserts marginal-cost-when-off ≈ 0), a small
-fixed set of *supported* build profiles each gets its own differential-test coverage
-(the rest are "compiles, unsupported"), and core never references feature-gated code.
-Today that coverage is a tagged fixture subset plus a compile check, not the full suite
-per profile — the shape is in place, the breadth isn't yet.
+How the minimal build is meant to stay small: the size gate tracks the minimal profile
+(each layer costs about nothing when off), a small fixed set of *supported* build profiles
+each gets its own differential-test coverage (the rest are "compiles, unsupported"), and
+core never references feature-gated code. Not all of that is in place: `size:check`
+measures the default wasm build, and the stripped profile's coverage is a tagged fixture
+subset plus a compile check, not the full suite.
 
 ## Float text: 18.6's digits, at a measured cost
 
@@ -293,23 +249,11 @@ raw read of 1 to 40 `int4` columns, the slope; decoding the key strings once ins
 2.8 µs). A one-row read, a cell a column more, costs 0.8–0.9 µs a column with the literal and
 5.0–5.4 µs with the sets.
 
-The figures above measure the steps one at a time, against builds that differ by one step.
-Every absolute figure in this section — a query's µs, a read's ms, the suite's seconds —
-describes the pair of builds it was measured on, not the current build; what the section
-records is the difference between each pair. What
-the npm package costs the test-fixture audience as a whole, against the engine before it grew
-the `pg`-shaped package (the object shape `pg` hands back, `types`, and the checks that keep a
-page's prototype changes from silently altering a result): measured on release npm packages under
-Node, alternating builds, two blocks on a box at load 2.5–9 — about 1 µs more a one-row query
-through the adapter (about 9.6–9.9 → 10.7–11.1 µs; the raw binding's one-row read, which runs the
-same once-per-result chain check, about 0.3 µs over base, and the rest of the adapter's delta not
-attributed to a step), a ten-column one-row query about 10 µs *faster* (44.6–44.8 → 34.0–34.8 µs),
-about 2.5–9 % more on two fixture-shaped mixes of small DDL, parameterized inserts and point reads
-(+2.5 % and +6.6 % in one block, +8.0 % and +8.6 % in the other; a single round swings more than
-that on this box), and fuz_app's `db` suite unchanged within noise — its total wall 0.7–2.5 %
-lower and the sum of its per-test times 0.7–2.2 % lower (about 1.9 s either way; the files'
-`beforeAll` hooks were not in that sum). The 50 000-row jsonb read is 25–29 % slower (the define),
-and the 50 000-row integer read faster.
+Every absolute figure in this section describes the pair of builds it was measured on, not
+the current build; what the section records is the difference between each pair. The
+`pg`-shaped package as a whole, these checks included, cost about 1 µs more a one-row query
+and about 2.5–9 % more on two fixture-shaped mixes of small DDL, parameterized inserts and
+point reads, and left fuz_app's `db` suite unchanged within noise.
 
 ## Simplified behaviors (differ from Postgres)
 
@@ -320,7 +264,7 @@ closed. Both are flagged because they surprise callers either way.
 |---|---|---|---|
 | Timezones | UTC only; `SET TIME ZONE '<zone>'` for a zone other than `UTC` refused `0A000` (`EDGES.md` row 69), a named zone in a value refused `22P02`, `AT TIME ZONE` with a non-UTC zone `0A000` | full tzdata | deliberate, and loud |
 | Text collation | binary compare; `COLLATE` takes the collations that compare the same way (`"C"`, `"POSIX"`, `ucs_basic`, `"default"`), and any other name is `42704` | libc, ICU and builtin | deliberate |
-| `TIMETZ` / unrecognized types | **fail loud** (`42704`); opt-in coerce-to-TEXT flag. DATE, TIME, INTERVAL, and NUMERIC are all real column types (indexable, comparable, casts + arithmetic; NUMERIC is an exact in-house bignum, its `NUMERIC(p,s)` enforced at the scalar column form, at a cast, and element-wise under a `numeric(p,s)[]`) | real types incl. `timetz` | deliberate (UTC-only); the `42704` is loud, and the `<type>(n)[]` and discarded-precision swallows are closed (`EDGES.md` rows 120 and 123) — a sub-second `(p)` is rounded and enforced at a cast and at a column store alike, `'03:04:05.6789'::time(3)` reading `03:04:05.679` and `'1.23456 secs'::interval(3)` reading `00:00:01.235` on both engines. Residuals a caller still designs around: a rounding carry past year 9999 is `22008 timestamp out of range` here against 18.6's `10000-01-01 00:00:00`, and the `WARNING` 18.6 sends when it clamps `p > 6` to `6` is not sent — row 123 carries the rest |
+| `TIMETZ` / unrecognized types | **fail loud** (`42704`); opt-in coerce-to-TEXT flag. DATE, TIME, INTERVAL, and NUMERIC are all real column types (indexable, comparable, casts + arithmetic; NUMERIC is an exact in-house bignum, its `NUMERIC(p,s)` enforced at the scalar column form, at a cast, and element-wise under a `numeric(p,s)[]`; a sub-second `(p)` is rounded and enforced at a cast and at a column store alike) | real types incl. `timetz` | deliberate (UTC-only), and loud. Residuals a caller still designs around: a rounding carry past year 9999 is `22008 timestamp out of range` here against 18.6's `10000-01-01 00:00:00`, and the `WARNING` 18.6 sends when it clamps `p > 6` to `6` is not sent — row 123 carries the rest |
 | Error fields | the structured fields 18.6 sends (`detail`, `hint`, `position`, the object fields) where pglet can fill them truthfully, the rest omitted (`docs/errors.md`) | all of them | deliberate: an omitted field is a gap a client can see, an invented one is a wrong answer |
 
 ## Concurrency (vs SQLite, Postgres)
@@ -358,6 +302,6 @@ the browser or Node from a small WASM, prototypes and scratch space. It is
 
 Because pglet speaks the Postgres wire protocol, moving to real Postgres is a
 connection-string change plus testing for the simplified behaviors above
-(AVG type, UTC-only timezones, any features you worked around). The reverse —
+(UTC-only timezones, byte-order text, any features you worked around). The reverse —
 pointing real Postgres SQL at pglet — can fail wherever `docs/compatibility.md`
 says 🔲 or ⚠️, and at the exotic residuals its ✅ rows' records still name.

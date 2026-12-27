@@ -179,7 +179,7 @@ several versions before its `save_state` (a DDL statement's eager wrapper batch,
 commit batch, the catalog batch), and a page a later version superseded is still one the
 durable slot reaches. So `CowBtree::try_gc` frees no page whose `freed_version` is at or
 past `PageStore::durable_version()` — pinned until a newer slot's fsync returns, a failed
-`save_state` included. The free-list chain is authenticated from the slot: `freelist_crc`
+`save_state` included. The free-list chain is checksum-linked from the slot: `freelist_crc`
 is the head page's checksum, and each chain body carries its successor's
 (`[next_page][next_crc][count][ids]`), so a chain page a power cut did not land ends the
 open-time walk instead of handing out another commit's ids. Superseded pages still in

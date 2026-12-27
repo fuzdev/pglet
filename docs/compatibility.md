@@ -507,8 +507,9 @@ value), while `*` declares 18.6's (`EDGES.md` row 309). A `SELECT *` over any jo
 expanded at plan time to the bare and merged output columns.
 
 **NATURAL JOIN** stays fail-loud (`0A000`). Aliased columns resolve through chains of three
-or more tables (left-deep), and the ON predicate is correct-or-loud (an eval error
-propagates). A missing USING column is `42703`, and an ambiguous one is `42702`. An
+or more tables (left-deep). An eval error in the ON predicate propagates once a pair of
+rows is evaluated, but with either side empty no pair is, and the join answers without it
+(silent). A missing USING column is `42703`, and an ambiguous one is `42702`. An
 ambiguous **unqualified** reference that matches more than one relation
 (`SELECT num FROM a JOIN b ON a.num=b.num`, or a bare column in an `ON`) is `42702` too.
 That uses a tiered exact-then-suffix resolver shared with the USING check, so a merged
@@ -2001,7 +2002,9 @@ More divergences:
   consumes the cast token without resolving it. `'s'::text`/`'s'::varchar` work in an
   expression too (PG coerces those to `regclass` at run time). The name argument's own cast
   **is** coerced before the expression is discarded, so `nextval('s'::int)` is `22P02` on
-  both engines, instead of pglet silently advancing the sequence.
+  both engines, instead of pglet silently advancing the sequence. In a column `DEFAULT`
+  written without parentheses the cast goes unresolved, so `DEFAULT nextval('s'::int)` is
+  accepted and draws, silently; `DEFAULT (nextval('s'::int))` is `22P02`.
 
 **`GENERATED {ALWAYS|BY DEFAULT} AS IDENTITY`** reuses this machinery: an implicit
 sequence + NOT NULL, a `START WITH` seed, and `OVERRIDING SYSTEM|USER VALUE`. `ALWAYS`

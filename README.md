@@ -196,10 +196,10 @@ takes the writer at its first write and holds it until it ends; an autocommit wr
 it for its statement. On the native server a second writer waits, bounded by
 `lock_timeout` (pglet's default `1s`, not PostgreSQL's `0`), then answers `55P03`; the
 embedded `Database`, which cannot wait, refuses `55P03` at once. What
-this costs against PostgreSQL 18.6 (the version the differential fixtures assert against,
-"18.6" below and in the docs) — unrelated writes serialize, a `REPEATABLE READ` /
-`SERIALIZABLE` block's first write is `40001` whenever the store moved past its snapshot,
-another connection's read during a block's uncommitted `ADD COLUMN` sees a mismatched row
+this costs against PostgreSQL 18 (the differential fixtures assert against 18.7, and the
+docs that name 18.6 describe behavior 18.7 shares) — unrelated writes serialize, a
+`REPEATABLE READ` / `SERIALIZABLE` block's first write is `40001` whenever the store moved
+past its snapshot, another connection's read during a block's uncommitted `ADD COLUMN` sees a mismatched row
 width (`EDGES.md` row 221) — is `docs/storage.md` § Isolation Guarantees. `READ ONLY` is
 refused (`0A000`) rather than ignored; the `default_transaction_read_only` and
 `transaction_read_only` settings are accepted and not applied (`EDGES.md` row 69).

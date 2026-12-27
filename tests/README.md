@@ -15,20 +15,17 @@ than recording JSON `null`, which would make that column's comparison vacuous
 `.expected.json`, since the same function records the oracle. That keeps a false value out
 of the record — but it is a live *comparison* only where a leg reads the
 column: an `@expect-error` fixture 18.6 **accepts** records Postgres's rows and compares
-none of them, so regenerating one corrects the record and makes nothing live. The
-derivation, not the fallback, is what keeps the list whole. The `-- @param` path needs
-no arm: the bindable type spellings (`FixtureParamType`) hold none of the three.
+none of them, so regenerating one corrects the record and makes nothing live.
 
 **An arm can also be narrower than the value it decodes**, which is the same blindness
 one layer in. Two arms format with `[subsecond digits:3]` — `Type::TIMESTAMP` and
 `Type::TIMESTAMP_ARRAY`, and they are the only two in the file that fix a subsecond
 width at all — so a `timestamp` column's JSON, scalar or array, is milliseconds and the
 binary leg cannot see a **sub-millisecond** difference: both sides record `.678` for
-`…05.678912`. The **text** leg does see it, being a live full-precision comparison, and
-that is measured rather than assumed: a mutation that rounds a `timestamp(6)` at 5
-digits fails a fixture `(text format)` and passes the binary one. `Type::TIMESTAMPTZ`
-and `Type::TIMESTAMPTZ_ARRAY` have no such gap (both format RFC 3339, full precision),
-so the asymmetry is the arm's and not the type's. The `date` and timestamp arms record the
+`…05.678912`. The **text** leg does see it, being a live full-precision comparison
+(measured by a mutation that rounds a `timestamp(6)` at 5 digits). `Type::TIMESTAMPTZ`
+and `Type::TIMESTAMPTZ_ARRAY` have no such gap: both format RFC 3339, full precision.
+The `date` and timestamp arms record the
 binary `infinity` sentinels as the strings `infinity` / `-infinity`. A `float8`'s arm
 records `Infinity` and `-Infinity` as JSON `null`, measured with `date_part` of an infinite date,
 so the binary leg cannot tell `Infinity` from NULL; the text leg can.
@@ -105,7 +102,7 @@ npm run test:fixtures:profile-lock    # Stripped-build regression lock
   stops at the failing setup statement, records that error, and compares it. And an
   `@expect-error` fixture whose setup can fail with the **same** SQLSTATE the test asserts
   scores green off the wrong statement, which no mutation of the code under test can show.
-  Both shapes have shipped green and been caught only by mutation. The remedies: assert
+  The remedies: assert
   the *consequence* as a value fixture (setup runs to completion; a broken engine makes it
   fail or answer differently), keep an error fixture's setup incapable of failing, and put
   what neither shape can reach — an aborted block's own answers — in a unit test instead.
@@ -161,8 +158,7 @@ stale against those arms without reddening anything.
 Two spellings are normalized so they cannot slip past that check:
 
 - **Spacing between `--` and `@` is not significant.** `-- @test`, `--@test`, and
-  `--   @test` are one directive. Requiring the literal `-- @` meant `--@no-txn` parsed
-  clean with the flag unset.
+  `--   @test` are one directive.
 - **The identifier class is `[A-Za-z0-9_]`,** not letters only, so `-- @1foo` and
   `-- @_foo` are candidates (and therefore rejected) rather than inert text.
 
@@ -172,9 +168,9 @@ that class, so `@>` is never a candidate.
 A malformed fixture is **failed**, not skipped. Only the `copy/` family — which the
 `test_copy` binary parses with its own `@copy-from` / `@copy-to` / `@data` /
 `@data-hex` / `@verify` grammar — is skipped as foreign, and only for a fixture that
-actually lives under `copy/`. `data` and `verify` are ordinary English words; honoring them by name anywhere
-meant a stray `-- @verify the ordering is stable` in any fixture turned that fixture
-into a silent skip. Skipped here, a `copy/` fixture is parsed by `test_copy`, which reads
+actually lives under `copy/`: `data` and `verify` are ordinary English words, and honoring
+them anywhere would turn a fixture with a stray `-- @verify the ordering is stable` into a
+silent skip. Skipped here, a `copy/` fixture is parsed by `test_copy`, which reads
 a directive line through the same predicate, so a line is a directive line there exactly
 when it is one here, and fails a fixture whose directive line names none of its
 directives.
@@ -207,9 +203,7 @@ the quiet one is the one the ordinary authoring workflow produces:
   — the fixture simply asserts nothing, forever.
 
 Put per-column notes **inside** the statement (as the `select/alias_*_declared_types.sql`
-family does) or above it. Corpus scan: 0 of the fixtures are affected — by two
-independent re-implementations of `parse_fixture`, neither of which is the harness's own
-code, so read that as two agreeing checks and not as a proof.
+family does) or above it.
 
 ### Declared column types
 
@@ -232,26 +226,22 @@ is visible only to the pair. Why each of those holds — with the measured insta
 including the alias-scope one `select/alias_*_declared_types.sql` spans — is
 `docs/declared_types.md`.
 
-**Both legs are structurally blind to a bare enum result column, and the reason the
-count is green is that no fixture has one.** `compare_declared_types` is a plain
-`a.type_oid != b.type_oid` with no enum normalisation, while pglet declares an enum
+**No fixture projects a bare enum result column, and one that did would be red.**
+`compare_declared_types` has no enum normalisation, while pglet declares an enum
 column `25`/`text` and 18.6 declares the enum's own OID with `typlen` `4` — a genuine
-wire divergence (an enum value is a `Value::Text` here, `docs/enums.md`). No fixture in
-the corpus projects a bare enum column, and the green declared-type counters are the
-evidence for that rather than a reading of the 400-odd `enum/` files: one that did would
-be **red today**, and would need `@no-declared-types` naming this. Two things the legs do
+wire divergence (an enum value is a `Value::Text` here, `docs/enums.md`). Such a fixture
+needs `@no-declared-types` naming this. Two things the legs do
 not compare at all: a column's **type modifier**, and its `table_oid`/`column_id`
 provenance — so a divergence in either is invisible to the whole differential set and
 has to be asserted in Rust (`crates/pglet/tests/cte_column_list.rs` is the one that does).
 
-The two legs read their OIDs very differently, and only one needed building:
+The two legs read their OIDs differently:
 
-- **extended** — free. A prepared statement's `Describe` reply is exactly what
+- **extended** — a prepared statement's `Describe` reply is exactly what
   `tokio_postgres::Statement::columns` carries, so the harness prepares each `@test`
-  statement explicitly (which `client.query(&str, …)` already did internally) and reads
-  the columns off the handle. No new wire code, and the columns are there even when the
+  statement explicitly and reads the columns off the handle. They are there even when the
   query returns **zero rows**.
-- **text** — hand-rolled. tokio-postgres discards the simple query's `RowDescription`
+- **text** — tokio-postgres discards the simple query's `RowDescription`
   (`SimpleColumn` carries only a name), so `SimpleProbe`
   (`crates/pglet_tests/src/simple_probe.rs`) speaks the protocol directly. It is a
   **separate, additive pass** on its own connection: only the types are read off it,
@@ -269,11 +259,9 @@ The `@no-txn` exclusion on the text leg has a recorded reason — `has_text_leg`
 `test_fixtures.rs`: that leg's types come from a **second** connection replaying the
 setup, which a fixture driving its own transactions cannot be assumed to survive. The
 extended leg needs no such exclusion, its types riding the fixture's own binary run.
-Whether the exclusion could be lifted is a separate question and is not settled here: an
-earlier measurement found the suite green with it removed, under a different
-cross-connection rule: a second connection replaying setup beside a `@no-txn` fixture's
-open block that has written waits for it — `55P03` past the default `1s` `lock_timeout`.
-Re-measure before treating it as removable.
+Measure before treating the exclusion as removable: a second connection replaying setup
+beside a `@no-txn` fixture's open block that has written waits for it, `55P03` past the
+default `1s` `lock_timeout`.
 
 The types are **never recorded** in `.expected.json` on either leg — the comparison is
 live, so an `--update` run cannot freeze a divergence into the snapshot.
@@ -366,9 +354,7 @@ accessors on each side.
 
 **Live, never recorded.** These are captured in the same run and compared pglet-against-
 Postgres, exactly as the declared column types are; `QueryError::fields` is
-`#[serde(skip)]`, so no `.expected.json` carries them. That is what let the whole
-capability land without regenerating a single recorded error — verified: a full
-`test:fixtures:update` after the change rewrote **zero** existing files.
+`#[serde(skip)]`, so no `.expected.json` carries them.
 
 **The scoring rule is asymmetric**, and the asymmetry is the design (`docs/errors.md`):
 
@@ -433,7 +419,7 @@ fixtures are added:
 
 **Check 2 is a heuristic, not a proof, and it leaves a residual hole.** "An index in
 the setup" is a proxy for "an index could be involved in the error" — it over-reports
-(an uppercase `UNIQUE` inside a string literal counts) and it can under-report: an
+(the word `unique` inside a string literal counts, in any case) and it can under-report: an
 index created in the `@test` itself, or reached through a view or a CTE the scan
 doesn't see, is not detected. The rule converts the common silent omission into a
 forced decision; it does not make the omission impossible. Two narrower gaps in the
@@ -455,12 +441,11 @@ plans to an accelerated node must carry `@profile-lock`, and the lock run then m
 stripped build that succeeds. Such a read becomes pinnable when the disagreement closes,
 not before.
 
-A GIN index was itself profile-divergent through *index selection* — served to `ORDER BY`,
-to an equality probe and to a range probe, none of which a decomposed key can answer —
-until selection was taught to ask the access method; `index/gin_method_*` pins that, and
-those fixtures carry **no** `@profile-lock`, because after the fix both profiles plan the
-same `Filter(Scan)` / `Sort(Scan)` and leaving the tag off makes a revert red the lock
-run's check 1 as well as this run's rows.
+Index selection asks an index's access method, so a GIN index is never served to `ORDER BY`,
+an equality probe or a range probe, none of which a decomposed key can answer.
+`index/gin_method_*` pins that, and those fixtures carry **no** `@profile-lock`: both
+profiles plan the same `Filter(Scan)` / `Sort(Scan)`, and leaving the tag off makes a revert
+red the lock run's check 1 as well as this run's rows.
 Completeness of the *tag set* is not completeness of the *coverage*
 (`EDGES.md`).
 
@@ -476,15 +461,12 @@ consequences, both counter-intuitive:
   and removing the directive turns the lock run red; others carry a directive that fires
   on nothing today — inert only until someone rewords a comment. "Has a setup block" is
   not the tell either: `@expect-error` fixtures armed *only* by prose exist both with and
-  without one. Counting them here is what goes stale — a count drifts with every fixture
-  added and every reworded header. **Re-derive instead**: `parse_fixture`'s routing (every line before
+  without one. **Re-derive the set**: `parse_fixture`'s routing (every line before
   `@test` that is not itself a `-- @…` directive, comments included, becomes `setup`)
-  plus `setup_creates_an_index`'s three uppercase substrings.
-- **Rewording a header can arm the rule.** Editing
-  `create_table_dup_name_mixed_column_and_table_level.sql`'s header to mention
-  `pg_constraint`'s "unique index" did exactly that. The fix is to add the directive, not
-  to write around the word — the decision is worth recording either way, and prose should
-  not be steered by a substring scan.
+  plus `setup_creates_an_index`'s three substrings, matched in any case.
+- **Rewording a header can arm the rule.** The fix is to add the directive, not to write
+  around the word — the decision is worth recording either way, and prose should not be
+  steered by a substring scan.
 
 Keep the directive on this whole family regardless of whether it currently fires. Don't
 manufacture an `@setup` to make it load-bearing; that changes what the fixture asserts to
@@ -552,8 +534,8 @@ and the two mix in one fixture: the binary leg then prepares the `@test` with
 OID is the canonical type the keyword binds — `timestamp` declares `timestamptz`,
 `varchar` declares `text`. It reaches what a type-declaring client reaches: the declared
 type in parse analysis (`docs/param_binding.md` § A declared type is part of parse
-analysis). Making `@param` itself declare would have moved the existing `@param` fixtures
-off the inference path they test, so the declaration is its own directive.
+analysis). It is its own directive because making `@param` declare would move the existing
+`@param` fixtures off the inference path they test.
 
 ### COPY fixtures, session time zone, expected.json
 
