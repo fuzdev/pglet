@@ -39,7 +39,7 @@ pglet already persists to a file, or to OPFS in the browser in an opt-in build,
 but it is immature and should not be deployed to production.
 Tests don't need this trust, they just gotta go fast.
 
-pglet is not an alternative to PostgresSQL, nor for PGlite, in the cases where its size and startup are acceptable.
+pglet is not an alternative to PostgresSQL, nor for PGlite when its size and startup are acceptable.
 The project is a serious engineering effort
 but its maintainer has zero database expertise, only user experience; all of that is deferred upstream.
 PostgreSQL is a community of people with the collective design and implementation power
