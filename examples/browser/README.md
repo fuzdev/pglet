@@ -24,7 +24,7 @@ ships the default build, without it.
 
 ### In-Memory Mode (Default)
 
-```javascript
+```js
 // import path as used by this example's own files:
 import init, { PgletBtree } from '../../crates/pglet_wasm/pkg/pglet_wasm.js';
 
@@ -49,7 +49,7 @@ const branch = db.fork();
 For persistent storage using OPFS (Origin Private File System), run pglet in a
 Web Worker, from a build with the `opfs` feature on (`npm run wasm:build:opfs`):
 
-```javascript
+```js
 // worker.js — import path as used by this example's own worker:
 import init, { PgletBtreePersistent } from '../../crates/pglet_wasm/pkg-opfs/pglet_wasm.js';
 

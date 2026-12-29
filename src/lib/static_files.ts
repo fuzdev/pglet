@@ -38,7 +38,7 @@ export interface StaticResponse {
 
 /**
  * The content types the pages need, by extension: a module script and a module worker
- * load only with a JavaScript type, and `WebAssembly.instantiateStreaming`, which the
+ * load only with a JS type, and `WebAssembly.instantiateStreaming`, which the
  * wasm-bindgen glue's `init()` takes, only with `application/wasm`.
  */
 export const STATIC_CONTENT_TYPES: Readonly<Record<string, string>> = {

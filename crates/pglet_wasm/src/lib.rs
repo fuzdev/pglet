@@ -6,7 +6,7 @@
 //!
 //! ## In-Memory Database (Main Thread)
 //!
-//! ```javascript
+//! ```js
 //! import init, { PgletBtree } from './pglet_wasm.js';
 //!
 //! await init();
@@ -24,7 +24,7 @@
 //! with `--features opfs`). The default build — the one the npm package ships — carries
 //! neither it nor the OPFS shim.
 //!
-//! ```javascript
+//! ```js
 //! // worker.js
 //! import init, { PgletBtreePersistent } from './pglet_wasm.js';
 //!

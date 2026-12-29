@@ -560,7 +560,7 @@ sides. The contract made explicit is **pglet ≡ Postgres at `TimeZone=UTC`**.
 **Type mapping in expected.json:**
 
 BIGINT values appear as strings (e.g., `"count": "3"`) because:
-- JavaScript can't precisely represent integers > 2^53
+- JS can't precisely represent integers > 2^53
 - node-postgres returns BIGINT as strings for safety
 - Ensures compatibility between Rust and TypeScript test suites
 
