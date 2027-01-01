@@ -39,7 +39,7 @@ pglet already persists to a file, or to OPFS in the browser in an opt-in build,
 but it is immature and should not be deployed to production.
 Tests don't need this trust, they just gotta go fast.
 
-pglet is not an alternative to PostgresSQL, nor for PGlite when its size and startup are acceptable.
+pglet is not an alternative to PostgreSQL, nor for PGlite when its size and startup are acceptable.
 The project is a serious engineering effort
 but its maintainer has zero database expertise, only user experience; all of that is deferred upstream.
 PostgreSQL is a community of people with the collective design and implementation power
@@ -85,25 +85,25 @@ Two audiences:
 - **A fast test-fixture engine — this release.** pglet starts in milliseconds
   where pglite takes over a second (and Docker Postgres pays a container boot on top),
   so ORM/SQL suites get a real Postgres-dialect backend per test without the
-  boot cost. The copy-on-write B+tree makes per-test isolation nearly free:
-  `Database::fork()` (the in-repo Rust embed, not published) and the npm adapter's `fork()` branch a database's
-  committed state into an isolated copy that shares seeded rows until written —
-  migrate and seed a base once, then fork a fresh database per test instead of
-  re-running the setup SQL (see `docs/storage.md` § Fork).
+  boot cost. Per-test isolation is nearly free too, because the B+tree is copy-on-write:
+  migrate and seed a base once, then `fork()` it for each test instead of re-running the
+  setup SQL. A fork is an isolated copy of the database's committed state that shares the
+  seeded rows until they're written. The npm adapter has `fork()`, and so does the in-repo
+  Rust embed (`Database::fork()`, not published). `docs/storage.md` § Fork has the mechanism.
 - **An embedded engine for production data — medium-term.** The same engine as
-  a local-first, file-based store, once it's mature enough to trust with real data
-  (it needs more soak time; the durability mechanism is built and crash-tested).
-  It was born as the embedded backend for [fuz](https://github.com/fuzdev)'s
+  a local-first, file-based store, once it's mature enough to trust with real data.
+  The durability mechanism is built and crash-tested, and it needs more soak time.
+  pglet was born as the embedded backend for [fuz](https://github.com/fuzdev)'s
   data layer, and fuz_app's test suite is the production-shaped consumer it's
   proven on today.
 
 The conformance strategy: **aim at full PostgreSQL conformance over time, and
-make it optional.** Features land as compile-time-additive layers, so a build
-carries only what its consumer needs and artifacts stay as small as today's — or
-slimmer, when a dev doesn't need a feature (index acceleration is the first
-working lever). Every feature that lands is differential-tested against a live
-PostgreSQL, and whatever isn't implemented aims to fail **loud** rather than
-approximate — `EDGES.md` records the exceptions found so far.
+make it optional.** Features are to land as compile-time-additive layers, so that a build
+carries only what its consumer needs and artifacts stay as small as today's, or get
+smaller. A build can already leave out index acceleration.
+Every feature that lands is differential-tested against a live PostgreSQL. Whatever isn't
+implemented aims to fail **loud** rather than approximate, and `EDGES.md` records the
+exceptions found so far.
 
 ## Quick start
 
@@ -144,105 +144,172 @@ psql -h 127.0.0.1 -p 5433 -U postgres
 cargo run -p pglet_server -- --data-dir .pglet/data
 ```
 
-A Rust test suite can run the same server in its own process instead: the `pglet_server`
-crate is a library too, whose `Server::open(&ServerOptions::default())?.spawn_loopback()?`
-serves an in-memory B+tree on a loopback port the kernel picks, from a thread of its own,
-until the returned handle drops (the crate docs have the API).
+A Rust test suite can run the same server in its own process, because the `pglet_server`
+crate is a library too. `Server::open(&ServerOptions::default())?.spawn_loopback()?`
+serves an in-memory B+tree from its own thread, on a loopback port the kernel picks, until
+the returned handle drops. The crate docs have the API.
 
-The server listens on `127.0.0.1` only and accepts any credentials — run it on a trusted
-machine. Each connection thread reserves 64 MiB of address space (512 MiB in a debug build);
-a connection no thread can be spawned for is refused, as Postgres refuses one it cannot fork.
+The server listens on `127.0.0.1` only and accepts any credentials, so run it on a trusted
+machine. Each connection thread reserves 64 MiB of address space (512 MiB in a debug build).
+If a thread can't be spawned for a connection, the server refuses the connection, as Postgres
+refuses one it cannot fork.
 
-**Statement depth is bounded per host, and a statement past the bound is refused
-`54001`** rather than overflowing the stack: 10 000 levels on a server connection thread,
-1 300 in wasm, 2 600 (256 in a debug build) in the Rust embed on a thread whose stack it
-knows. The wasm bound assumes the host engine's default stack on its main thread: under
-Bun, whose stack follows the process's stack rlimit, a `ulimit -s` below 3.5 MiB runs out
-inside it, and in a Chromium `Worker`, whose stack is smaller, a statement from about
-1 240 levels does. A store written under a larger bound is refused at `Database::open` on a
-thread with a smaller one — export it with `pglet_server dump --data-dir <dir>`. The embed's knobs
-are the `pglet` crate docs' (`set_thread_stack`, `set_thread_max_depth`); `EDGES.md` rows
-171, 178, 179 and 182 have what each host answers and what can still abort.
+For the raw wasm binding and OPFS persistence in the browser, see `examples/browser/`.
+OPFS is an opt-in `opfs` build of `crates/pglet_wasm`, which the npm package does not ship.
 
-For the raw wasm binding and OPFS persistence in the browser — an opt-in `opfs` build of
-`crates/pglet_wasm`, which the npm package does not ship — see `examples/browser/`.
+### Statement depth
+
+pglet limits how deep a statement's tree can be, and refuses a deeper one with `54001`
+rather than overflow the stack. Each operator in a chain like `1 + 1 + …` is a level. The
+limit depends on the host:
+
+- **A server connection thread:** 10 000 levels.
+- **Wasm:** 1 300.
+- **The Rust embed**, on a thread whose stack it knows: 2 600, or 256 in a debug build.
+
+Nested syntax has a lower limit on every host: past 126 nested parentheses, calls or `FROM`
+subqueries, or 63 nested subqueries in an expression, the parser refuses the statement with
+`42601`. A debug build of the embed
+refuses some nesting sooner, with `54001`.
+
+The wasm limit assumes the host engine's default stack on its main thread. In two cases the
+stack is smaller, and a statement within the limit can still overflow it:
+
+- **Bun**, whose stack follows the process's stack rlimit, under a `ulimit -s` below 3.5 MiB.
+- **A Chromium `Worker`**, from about 1 240 levels.
+
+A stored expression, such as a `CHECK` or a `DEFAULT`, can be deeper than the thread opening
+the store allows, if it was written under a larger limit. `Database::open` then refuses the
+store. Export it with `pglet_server dump --data-dir <dir>`, or open it on a thread with a
+larger stack and limit: the `pglet` crate docs cover `set_thread_stack` and
+`set_thread_max_depth`. `EDGES.md` rows 171, 178, 179 and 182 have what each host answers and
+what can still abort the process.
 
 ## Status: early, and not safe for real data
 
 This is a prototype. Do not put anything you can't lose in it yet.
 
-**What works, and with what caveats, is [`docs/compatibility.md`](docs/compatibility.md)**
-— one line per feature, each linked to its full record. In outline: the SELECT /
-INSERT / UPDATE / DELETE core with nested-loop joins, aggregates, subqueries (including
-correlated `EXISTS`), CTEs — data-modifying and `WITH RECURSIVE` — set operations,
-`DISTINCT ON` and window ranking; the column types bool / int / float / text / bytea /
-uuid / timestamp / date / time / interval / numeric / jsonb / enum and 1-D arrays of
-them; real prepared statements with `$N` type inference; transactions with savepoints
-and Postgres's aborted-block semantics, one writing block at a time across connections
-(below); `COPY … FROM STDIN` / `TO STDOUT`; a synthesized `information_schema` and a
-partial `pg_catalog`; a `pg_dump … | psql` restore in and a portable dump out; and WASM in
-the browser, with OPFS persistence as an opt-in build the npm package does not ship.
+[`docs/compatibility.md`](docs/compatibility.md) says what works and with what caveats, one
+line per feature, each linked to its full record. pglet is compared against PostgreSQL 18.7.
+Docs that name 18.6 describe behavior that 18.7 shares.
 
-**Constraints are enforced at write time** — NOT NULL (`23502`), CHECK (`23514`),
-PK / UNIQUE (`23505`, via auto-created unique indexes covering composite, partial,
-expression-keyed and `NULLS NOT DISTINCT` shapes), and FK (`23503`, single-column
-and composite, with both `ON DELETE` and `ON UPDATE` actions) — each decided against a
-state no other connection is moving, since one connection's block writes at a time
-(below).
+### What works
 
-**Concurrency** is many lock-free MVCC snapshot readers plus a single writer, like SQLite
-and LMDB; multi-writer is not planned. A block
-takes the writer at its first write and holds it until it ends; an autocommit write holds
-it for its statement. On the native server a second writer waits, bounded by
-`lock_timeout` (pglet's default `1s`, not PostgreSQL's `0`), then answers `55P03`; the
-embedded `Database`, which cannot wait, refuses `55P03` at once. What
-this costs against PostgreSQL 18 (the differential fixtures assert against 18.7, and the
-docs that name 18.6 describe behavior 18.7 shares) — unrelated writes serialize, a
-`REPEATABLE READ` / `SERIALIZABLE` block's first write is `40001` whenever the store moved
-past its snapshot, another connection's read during a block's uncommitted `ADD COLUMN` sees a mismatched row
-width (`EDGES.md` row 221) — is `docs/storage.md` § Isolation Guarantees. `READ ONLY` is
-refused (`0A000`) rather than ignored; the `default_transaction_read_only` and
-`transaction_read_only` settings are accepted and not applied (`EDGES.md` row 69).
+- **Queries:** `SELECT`, `INSERT`, `UPDATE` and `DELETE` with nested-loop joins, aggregates,
+  subqueries (correlated `EXISTS` included), set operations, `DISTINCT ON`, window ranking,
+  and CTEs, both data-modifying and `WITH RECURSIVE`.
+- **Column types:** bool, int, float, text, bytea, uuid, timestamp, date, time, interval,
+  numeric, jsonb and enum, and one-dimensional arrays of each but enum.
+- **Prepared statements** over the wire protocol, with `$N` type inference.
+- **Transactions** with savepoints and Postgres's aborted-block behavior. Only one connection
+  writes at a time ([Concurrency](#concurrency)).
+- **Import and export:** `COPY … FROM STDIN` and `COPY … TO STDOUT` (not in the npm adapter), a
+  `pg_dump … | psql` restore in, and a portable dump out.
+- **Catalogs:** a synthesized `information_schema` and a partial `pg_catalog`.
+- **The browser**, as wasm. OPFS persistence is an opt-in build that the npm package does not ship.
 
-**Durability** is a single file, no WAL: two in-band meta slots and CoW data
-pages, with the second fsync as the commit point and CRCs on every page and slot.
-Crash-safety targets the **native** build; browser/OPFS is best-effort. Tested by
-fault injection, a real-process `kill -9` + soak suite against the server, a
-`SIGKILL` of a real embedding process, every power-loss image of recorded DDL and DML
-workloads (each tried subset of the writes between two fsyncs landing), a corruption
-fuzz, a coverage-guided `cargo-fuzz` target, and a root-gated `dm-flakey` power-loss
-harness whose device loses writes it acknowledged. Tested, not proven: each instrument
-checks the workloads it runs. A write the device refuses is answered `53100`/`58030`;
-where the statement cannot be dropped, every later one is refused `57P02` until the
-database is reopened — the native server reopens for its next connection, an embedding
-host reopens the `Database`. `docs/storage.md` for the mechanism, `PLAN.md` § 3 for its
-status.
+### Constraints
 
-**Indexes are built, maintained, and used by the planner** — B-tree for
-single-column equality, range predicates, and single-key `ORDER BY [LIMIT]` over a
-`NOT NULL` column; GIN for JSONB / array `@>` containment, including under `OR`,
-with a recheck. Composite, multi-key, expression-`ORDER BY` and `NULLS FIRST|LAST`
-reads are deferred. A simple `UPDATE` or `DELETE` keyed by an indexed equality finds its
-target rows through the same B-tree probe a `SELECT` with its `WHERE` would take, where the
-rest of the `WHERE` is conjuncts that cannot fail; otherwise — a range among them — and for
-an `UPDATE … FROM`, by a full scan of the table (an `INSERT … ON CONFLICT (…) DO UPDATE`
-finds its conflicting row through the arbiter index).
+Constraints are enforced when a row is written:
 
-**Not yet, and loud about it:** most of what pglet has not built it refuses (`0A000`,
-`42601` or `42704`) rather than approximates — not all of it: some is accepted and
-answers otherwise with no error, among them a sequence's `INCREMENT BY`, `MINVALUE` /
-`MAXVALUE` and `CYCLE`, parsed and ignored so every draw is `+1` (`EDGES.md` row 215),
-and an uncast string beside a `jsonb` or `bytea` operand of `||`, joined as text (row
-293). A test suite meets some of the refused SQL early —
-`generate_series` beyond its integer form in `FROM`, `CREATE TABLE … AS SELECT`, the aggregates beyond the basics,
-`lag` / `lead` and window frames, views, domains, functions and triggers, array
-subscripting (`a[1]`), general regular expressions. The npm package's README lists that
-SQL as
-[Not supported yet](crates/pglet_wasm/npm/README.md#not-supported-yet), beside the
-answers pglet gives differently with no error,
+- **NOT NULL** (`23502`) and **CHECK** (`23514`).
+- **PRIMARY KEY and UNIQUE** (`23505`), through unique indexes that pglet creates. Composite,
+  partial, expression-keyed and `NULLS NOT DISTINCT` unique indexes are enforced too.
+- **FOREIGN KEY** (`23503`), single-column and composite, with `ON DELETE` and `ON UPDATE`
+  actions. `SET DEFAULT` is refused (`0A000`).
+
+Because one connection writes at a time, no other connection can change the rows a check reads
+while it decides.
+
+### Concurrency
+
+Many connections can read at once, each from an MVCC snapshot and without taking locks. Only one
+connection writes at a time, as in SQLite and LMDB, and multi-writer is not planned.
+
+A transaction block becomes the writer at its first write and stays the writer until it ends. An
+autocommit write is the writer for that one statement. What happens to a second writer depends on
+the host:
+
+- **The native server** makes it wait, up to `lock_timeout`, and then refuses it with `55P03`.
+  pglet's default `lock_timeout` is `1s`, where PostgreSQL's is `0` (no limit).
+- **The embedded `Database`** can't wait, so it refuses with `55P03` at once.
+
+Compared with PostgreSQL, this has costs:
+
+- Writes that have nothing to do with each other still run one after another.
+- In a `REPEATABLE READ` or `SERIALIZABLE` block, the first write fails with `40001` if anything
+  was committed since the block's snapshot, even to other rows.
+- While a block holds an uncommitted `ADD COLUMN`, another connection's read of that table sees a
+  mismatched row width (`EDGES.md` row 221).
+
+`READ ONLY` transactions are refused (`0A000`) rather than ignored. The
+`default_transaction_read_only` and `transaction_read_only` settings are accepted but have no
+effect (`EDGES.md` row 69). `docs/storage.md` § Isolation Guarantees has each level's guarantees.
+
+### Durability
+
+A persistent database is a single file with no WAL. A commit writes its copy-on-write pages and
+fsyncs, then writes one of two meta slots and fsyncs again. The second fsync is the commit point.
+Every page and slot has a CRC. Crash safety targets the **native** build, and browser/OPFS is
+best-effort.
+
+It is tested, not proven: each of these checks only the workloads it runs.
+
+- fault injection
+- a `kill -9` and soak suite against a real server process, and a `SIGKILL` of a real embedding
+  process
+- power-loss images of recorded DDL and DML workloads, where each image keeps a different
+  subset of the writes between two fsyncs
+- a corruption fuzz, and a coverage-guided `cargo-fuzz` target
+- a `dm-flakey` harness, which needs root, whose device loses writes it acknowledged
+
+When the device refuses a write, the statement fails with `53100` or `58030`. If pglet can undo
+the statement, the database keeps working. If it can't, every later statement is refused with
+`57P02` until the database is reopened. The native server reopens it for its next connection, and
+an embedding host reopens the `Database` itself.
+
+`docs/storage.md` has the mechanism, and `PLAN.md` § 3 its status.
+
+### Indexes
+
+The planner uses two kinds of index:
+
+- **B-tree**, for equality on a single column, for ranges, and for a single-key
+  `ORDER BY [LIMIT]` over a `NOT NULL` column.
+- **GIN**, for `@>` containment on JSONB and arrays, including under `OR`. Each row it finds is
+  checked again.
+
+It doesn't yet use an index for a composite or multi-key read, an `ORDER BY` on an expression, or
+`NULLS FIRST|LAST`.
+
+Writes find their rows this way:
+
+- A simple `UPDATE` or `DELETE` with an equality on an indexed column uses the B-tree as a
+  `SELECT` would, if nothing else in the `WHERE` can fail.
+- Any other `UPDATE` or `DELETE` scans the whole table. That includes one that selects by a range
+  on the indexed column, and every `UPDATE … FROM`.
+- `INSERT … ON CONFLICT (…) DO UPDATE` finds the conflicting row through the index on its conflict
+  target.
+
+### Not yet supported
+
+pglet refuses most of what it hasn't built (`0A000`, `42601` or `42704`) rather than approximate
+it. But it accepts some SQL and answers differently from PostgreSQL, with no error. For example:
+
+- A sequence's `INCREMENT BY`, `MINVALUE`, `MAXVALUE` and `CYCLE` are ignored, and every draw is
+  `+1` (`EDGES.md` row 215).
+- An uncast string joined to a `bytea` with `||` is joined as text (row 293).
+
+A test suite is likely to meet some of the refused SQL early: `generate_series` beyond its integer
+form in `FROM`, `CREATE TABLE … AS SELECT`, aggregates beyond the basics, `lag` / `lead` and window
+frames, views, domains, functions and triggers, array subscripts (`a[1]`), and general regular
+expressions.
+
+The npm package's README lists both:
+[Not supported yet](crates/pglet_wasm/npm/README.md#not-supported-yet) and
 [Known differences from PostgreSQL](crates/pglet_wasm/npm/README.md#known-differences-from-postgresql).
-`docs/compatibility.md` carries the rest per feature, and `EDGES.md` is the full ledger
-of recorded divergences.
+`docs/compatibility.md` has the rest per feature, and `EDGES.md` is the full ledger of recorded
+divergences.
 
 ## Size and startup
 

@@ -694,7 +694,7 @@ const FIGURES: &[Figure] = &[
         null_means: None,
     },
     Figure {
-        quoted: "README intro (\"well under a megabyte over the wire\") + § Size and startup, npm README lead, \
+        quoted: "README § Size and startup, npm README lead, \
                  TRADEOFFS.md's size table: pglet's wasm, gzipped",
         step: "size-compare",
         file: SIZE_COMPARISON_JSON,
@@ -855,7 +855,7 @@ const FIGURES: &[Figure] = &[
         null_means: None,
     },
     Figure {
-        quoted: "README intro (\"pglite's second-plus init\") + § What it's for (\"pglite takes \
+        quoted: "README intro (\"PGlite's second-plus startup\") + § What it's for (\"pglite takes \
                  over a second\") + § Size and startup, TRADEOFFS.md: pglite's head-to-head cold init — Node",
         step: "wasm-compare",
         file: WASM_COMPARE_JSON,
